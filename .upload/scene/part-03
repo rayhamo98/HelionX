@@ -1,0 +1,246 @@
+      tg.fillRect(0, 0, 128, 128);
+      tg.strokeStyle = "#e7c56a";
+      tg.lineWidth = 8;
+      tg.strokeRect(8, 8, 112, 112);
+      tg.fillStyle = "#f4e2a8";
+      tg.font = "700 72px monospace";
+      tg.textAlign = "center";
+      tg.textBaseline = "middle";
+      tg.fillText(String(i + 1), 64, 70);
+    }
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(tag), transparent: true }));
+    sprite.position.y = 2.85;
+    sprite.scale.set(1.7, 1.7, 1);
+    g.add(ring, pole, cap, sprite);
+    g.visible = false;
+    scene.add(g);
+    return { g, ring, pole, cap };
+  });
+  let shownTask = -1;
+  scene.add(plantUsaFlag(6.4, -4.2));
+  const flagMark = relicLabel("Apollo 17 · United States flag");
+  flagMark.position.set(6.4, hfieldHeight(6.4, -4.2) + 5.4, 4.2);
+  scene.add(flagMark);
+
+  const bodies: Record<string, THREE.Group> = {};
+  for (const name of [
+    "rover",
+    "rock_l",
+    "rock_r",
+    "bog_l",
+    "bog_r",
+    "steer_fl",
+    "steer_fr",
+    "steer_rl",
+    "steer_rr",
+    "wheel_fl",
+    "wheel_fr",
+    "wheel_ml",
+    "wheel_mr",
+    "wheel_rl",
+    "wheel_rr",
+    "lrv",
+    "lrv_str_fl",
+    "lrv_str_fr",
+    "lrv_whl_fl",
+    "lrv_whl_fr",
+    "lrv_whl_rl",
+    "lrv_whl_rr",
+  ]) {
+    const g = new THREE.Group();
+    bodies[name] = g;
+    scene.add(g);
+  }
+  void attachM2020(bodies);
+  const lrvWings = buildLrvVisual(bodies);
+
+  const alum = new THREE.MeshStandardMaterial({ color: 0xb7b3aa, roughness: 0.46, metalness: 0.62 });
+  const cellTex = document.createElement("canvas");
+  cellTex.width = 128;
+  cellTex.height = 64;
+  const cg = cellTex.getContext("2d");
+  if (cg) {
+    cg.fillStyle = "#16324e";
+    cg.fillRect(0, 0, 128, 64);
+    cg.strokeStyle = "#d5e2ee";
+    cg.lineWidth = 1;
+    for (let x = 0; x <= 128; x += 8) {
+      cg.beginPath();
+      cg.moveTo(x, 0);
+      cg.lineTo(x, 64);
+      cg.stroke();
+    }
+    for (let y = 0; y <= 64; y += 8) {
+      cg.beginPath();
+      cg.moveTo(0, y);
+      cg.lineTo(128, y);
+      cg.stroke();
+    }
+    cg.strokeStyle = "#9aa8b4";
+    cg.lineWidth = 3;
+    cg.strokeRect(2, 2, 124, 60);
+  }
+  const cellMap = new THREE.CanvasTexture(cellTex);
+  cellMap.colorSpace = THREE.SRGBColorSpace;
+  const cellMat = new THREE.MeshStandardMaterial({ map: cellMap, color: 0xffffff, roughness: 0.42, metalness: 0.18, side: THREE.DoubleSide });
+  const spine = new THREE.Group();
+  spine.position.set(0.02, 0, 1.5);
+  const legGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.14, 6);
+  for (const [x, y] of [
+    [-0.32, 0.08],
+    [-0.32, -0.08],
+    [0.32, 0.08],
+    [0.32, -0.08],
+  ] as const) {
+    const leg = new THREE.Mesh(legGeo, alum);
+    leg.rotation.x = Math.PI / 2;
+    leg.position.set(x, y, -0.08);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.045, 0.012), alum);
+    foot.position.set(x, y, -0.15);
+    spine.add(leg, foot);
+  }
+  spine.add(new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.07, 0.03), alum));
+  const makeWing = (sign: number) => {
+    const hinge = new THREE.Group();
+    hinge.position.set(0, sign * 0.045, 0.02);
+    const cells = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.36, 0.012), cellMat);
+    cells.position.set(0, sign * 0.2, 0);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.02, 0.02), alum);
+    rim.position.set(0, sign * 0.02, 0);
+    hinge.add(cells, rim);
+    spine.add(hinge);
+    return hinge;
+  };
+  const wingL = makeWing(1);
+  const wingR = makeWing(-1);
+  bodies.rover.add(spine);
+  let deploy = 0;
+
+  const roverLamps = {
+    front: mountLamps(bodies.rover, [
+      [1.38, 0.32, 1.12, 1, 0.05, -0.22],
+      [1.38, -0.32, 1.12, 1, -0.05, -0.22],
+    ], 0xfff1d0, true),
+    side: mountLamps(bodies.rover, [
+      [0.1, 0.78, 1.05, 0.05, 1, -0.22],
+      [0.1, -0.78, 1.05, 0.05, -1, -0.22],
+    ], 0xfff1d0, true),
+    rear: mountLamps(bodies.rover, [
+      [-1.58, 0.26, 1.08, -1, 0.04, -0.18],
+      [-1.58, -0.26, 1.08, -1, -0.04, -0.18],
+    ], 0xff5a4a, true),
+  };
+  const strobeMat = new THREE.MeshStandardMaterial({ color: 0x2a1212, emissive: 0xff1e1e, emissiveIntensity: 0.15, roughness: 0.3 });
+  const strobeHouse = new THREE.MeshStandardMaterial({ color: 0xb7b3aa, roughness: 0.4, metalness: 0.6 });
+  const strobe = new THREE.Group();
+  strobe.position.set(-1.05, 0.46, 1.05);
+  const strobeFoot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.03), strobeHouse);
+  strobeFoot.position.set(0, 0, 0.02);
+  const strobeMast = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.46, 8), strobeHouse);
+  strobeMast.rotation.x = Math.PI / 2;
+  strobeMast.position.set(0, 0, 0.26);
+  const strobeLamp = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), strobeMat);
+  strobeLamp.position.set(0, 0, 0.5);
+  const strobeSpot = new THREE.SpotLight(0xff2018, 0, 18, 0.55, 0.6, 1.2);
+  strobeSpot.position.set(0, 0, 0.52);
+  const strobeTarget = new THREE.Object3D();
+  strobeTarget.position.set(0, 0, 3.2);
+  const strobeLead = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.42, 5), strobeHouse);
+  strobeLead.rotation.z = Math.PI / 2;
+  strobeLead.position.set(0.22, -0.1, 0.04);
+  strobe.add(strobeFoot, strobeMast, strobeLamp, strobeSpot, strobeTarget, strobeLead);
+  strobeSpot.target = strobeTarget;
+  bodies.rover.add(strobe);
+  addGroundScan(bodies.rover, 0.15, 0, 0.68);
+  let strobeClock = 0;
+
+  const wheelNames = ["wheel_fl", "wheel_fr", "wheel_ml", "wheel_mr", "wheel_rl", "wheel_rr", "lrv_whl_fl", "lrv_whl_fr", "lrv_whl_rl", "lrv_whl_rr"] as const;
+  const lastWheel = wheelNames.map(() => new THREE.Vector3(NaN, NaN, NaN));
+  const ribbons = wheelNames.map(() => {
+    const geo = new THREE.BufferGeometry();
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({ color: 0x2a2622, transparent: true, opacity: 0.82, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
+    );
+    mesh.renderOrder = 2;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    return { pts: [] as THREE.Vector3[], mesh };
+  });
+
+  const contactGeo = new THREE.SphereGeometry(0.06, 6, 6);
+  const contactMat = new THREE.MeshBasicMaterial({ color: 0xe7d7b0 });
+  const contactMeshes = Array.from({ length: 18 }, () => {
+    const m = new THREE.Mesh(contactGeo, contactMat);
+    m.visible = false;
+    scene.add(m);
+    return m;
+  });
+
+  const orbit = { az: 0.85, el: 0.42, dist: 14, dragging: false, lx: 0, ly: 0 };
+  const mastLook = { yaw: 0, pitch: 0.08 };
+  const chaseDist = { v: 12 };
+  let viewMode: "rover" | "orbit" | "mast" = "rover";
+  const onDown = (e: PointerEvent) => {
+    if ((e.target as HTMLElement).tagName !== "CANVAS") return;
+    if (viewMode === "rover") return;
+    orbit.dragging = true;
+    orbit.lx = e.clientX;
+    orbit.ly = e.clientY;
+  };
+  const onMove = (e: PointerEvent) => {
+    if (!orbit.dragging || viewMode === "rover") return;
+    const dx = e.clientX - orbit.lx;
+    const dy = e.clientY - orbit.ly;
+    if (viewMode === "orbit") {
+      orbit.az -= dx * 0.005;
+      orbit.el = Math.max(0.16, Math.min(1.48, orbit.el + dy * 0.004));
+    } else {
+      mastLook.yaw -= dx * 0.0045;
+      mastLook.pitch = Math.max(-0.7, Math.min(1.05, mastLook.pitch + dy * 0.004));
+    }
+    orbit.lx = e.clientX;
+    orbit.ly = e.clientY;
+  };
+  const onUp = () => {
+    orbit.dragging = false;
+  };
+  const onWheel = (e: WheelEvent) => {
+    if ((e.target as HTMLElement).tagName !== "CANVAS") return;
+    e.preventDefault();
+    const k = e.deltaY > 0 ? 1.1 : 0.9;
+    chaseDist.v = Math.max(2.4, Math.min(46, chaseDist.v * k));
+    orbit.dist = Math.max(4, Math.min(60, orbit.dist * k));
+  };
+  canvas.addEventListener("pointerdown", onDown);
+  canvas.addEventListener("wheel", onWheel, { passive: false });
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+
+  let dayMix = 1;
+  const camPos = new THREE.Vector3(-10, 5, 8);
+  const wheelWorld = new THREE.Vector3();
+  const ahead = new THREE.Vector3();
+
+  function resize(w: number, h: number) {
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+  }
+
+  function render(sim: MissionSim, dt: number) {
+    const dayTarget = sim.input.day ? 1 : 0;
+    dayMix += (dayTarget - dayMix) * (1 - Math.exp(-dt * 2.2));
+    hemi.intensity = 0.07 + dayMix * 0.12;
+    sun.intensity = dayMix * 4.5;
+    amb.intensity = 0.025 + dayMix * 0.04;
+    earthShine.intensity = 0.12 + (1 - dayMix) * 0.85;
+    const night = 1 - dayMix;
+    const applyLamps = (
+      pack: { spots: THREE.SpotLight[]; lenses: THREE.MeshStandardMaterial[]; cones: THREE.MeshBasicMaterial[]; fills: THREE.PointLight[] },
+      on: boolean,
+    ) => {
+      const beam = on ? (night > 0.35 ? 220 : 8) : 0;
+      for (const spot of pack.spots) spot.intensity = beam;
+      for (const lens of pack.lenses) lens.emissiveIntensity = on ? 3.2 : 0.02;
+      for (const cone of pack.cones) cone.opacity = on ? (night > 0.35 ? 0.55 : 0.1) : 0;

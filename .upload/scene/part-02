@@ -1,0 +1,236 @@
+  skyGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
+  skyGeo.setAttribute("color", new THREE.BufferAttribute(starCol, 3));
+  const dot = starDot();
+  const stars = new THREE.Points(
+    skyGeo,
+    new THREE.PointsMaterial({ map: dot, vertexColors: true, size: 2.2, transparent: true, depthWrite: false, sizeAttenuation: false, fog: false, toneMapped: false }),
+  );
+  stars.renderOrder = 2;
+  scene.add(stars);
+  const brightGeo = new THREE.BufferGeometry();
+  const brightN = 480;
+  const brightPos = new Float32Array(brightN * 3);
+  for (let i = 0; i < brightN; i++) {
+    const u = rand() * Math.PI * 2;
+    const v = Math.acos(2 * rand() - 1);
+    brightPos[i * 3] = 420 * Math.sin(v) * Math.cos(u);
+    brightPos[i * 3 + 1] = 420 * Math.cos(v);
+    brightPos[i * 3 + 2] = 420 * Math.sin(v) * Math.sin(u);
+  }
+  brightGeo.setAttribute("position", new THREE.BufferAttribute(brightPos, 3));
+  const brightStars = new THREE.Points(
+    brightGeo,
+    new THREE.PointsMaterial({ map: dot, color: 0xfff4d2, size: 4.8, transparent: true, depthWrite: false, sizeAttenuation: false, fog: false, toneMapped: false }),
+  );
+  brightStars.renderOrder = 2;
+  scene.add(brightStars);
+  const twinkles: THREE.Points[] = [];
+  for (let g = 0; g < 4; g++) {
+    const geo = new THREE.BufferGeometry();
+    const n = 28;
+    const pos = new Float32Array(n * 3);
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const u = rand() * Math.PI * 2;
+      const v = Math.acos(2 * rand() - 1);
+      pos[i * 3] = 420 * Math.sin(v) * Math.cos(u);
+      pos[i * 3 + 1] = 420 * Math.cos(v);
+      pos[i * 3 + 2] = 420 * Math.sin(v) * Math.sin(u);
+      const roll = rand();
+      col[i * 3] = roll > 0.6 ? 1 : 0.75;
+      col[i * 3 + 1] = roll > 0.6 ? 0.9 : 0.86;
+      col[i * 3 + 2] = roll > 0.6 ? 0.55 : 1;
+    }
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    const pts = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({ map: dot, vertexColors: true, size: 3.4, transparent: true, depthWrite: false, sizeAttenuation: false, fog: false, toneMapped: false }),
+    );
+    pts.renderOrder = 2;
+    scene.add(pts);
+    twinkles.push(pts);
+  }
+  const hazeMap = hazeTexture();
+  const hazeMat = new THREE.MeshBasicMaterial({
+    map: hazeMap,
+    side: THREE.BackSide,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+  const haze = new THREE.Mesh(new THREE.SphereGeometry(830, 64, 32), hazeMat);
+  haze.frustumCulled = false;
+  haze.renderOrder = 1;
+  scene.add(haze);
+  const skyMap = new THREE.TextureLoader().load("/sky-night8.jpg");
+  skyMap.colorSpace = THREE.SRGBColorSpace;
+  skyMap.anisotropy = 8;
+  const skyMat = new THREE.MeshBasicMaterial({
+    map: skyMap,
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+    transparent: true,
+    toneMapped: false,
+  });
+  const galaxy = new THREE.Mesh(new THREE.SphereGeometry(860, 64, 48), skyMat);
+  galaxy.rotation.set(0, 0, 0);
+  galaxy.frustumCulled = false;
+  galaxy.renderOrder = -1;
+  scene.add(galaxy);
+  const meteors = Array.from({ length: 3 }, () => {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.15, 0.15, 9),
+      new THREE.MeshBasicMaterial({ color: 0xfff4dc, transparent: true, opacity: 0, fog: false, depthWrite: false }),
+    );
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    return { mesh, life: -1, head: new THREE.Vector3(), dir: new THREE.Vector3() };
+  });
+
+  const earthMap = new THREE.TextureLoader().load("/earth.jpg");
+  earthMap.colorSpace = THREE.SRGBColorSpace;
+  earthMap.anisotropy = 8;
+  const earthMat = new THREE.MeshBasicMaterial({ map: earthMap, fog: false, toneMapped: false });
+  earthMat.color.setScalar(1.35);
+  const earth = new THREE.Mesh(new THREE.SphereGeometry(62, 64, 48), earthMat);
+  earth.position.set(390, 244, -460);
+  earth.rotation.order = "YXZ";
+  earth.rotation.z = 0.41;
+  earth.rotation.y = 2.4;
+  const cloudMap = new THREE.TextureLoader().load("/earth-clouds.png");
+  cloudMap.colorSpace = THREE.SRGBColorSpace;
+  const clouds = new THREE.Mesh(
+    new THREE.SphereGeometry(63.4, 48, 32),
+    new THREE.MeshBasicMaterial({ map: cloudMap, transparent: true, opacity: 0.42, depthWrite: false, fog: false, toneMapped: false }),
+  );
+  earth.add(clouds);
+  const atmo = new THREE.Mesh(
+    new THREE.SphereGeometry(65.2, 32, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0x9ecbff,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    }),
+  );
+  earth.add(atmo);
+  const celestial = new THREE.Group();
+  celestial.add(earth);
+  scene.add(celestial);
+
+  const hemi = new THREE.HemisphereLight(0xc8ccd0, 0x8a8c8e, 0.16);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfffdf8, 3.4);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 80;
+  sun.shadow.camera.left = -28;
+  sun.shadow.camera.right = 28;
+  sun.shadow.camera.top = 28;
+  sun.shadow.camera.bottom = -28;
+  sun.shadow.bias = -0.0004;
+  scene.add(sun, sun.target);
+  const amb = new THREE.AmbientLight(0xd5dde8, 0.08);
+  scene.add(amb);
+  const earthShine = new THREE.DirectionalLight(0xc5d0dc, 0.35);
+  earthShine.target = sun.target;
+  scene.add(earthShine);
+
+  const paint = lunarAlbedo();
+  const gravelMap = new THREE.TextureLoader().load("/gravel.jpg");
+  gravelMap.colorSpace = THREE.SRGBColorSpace;
+  gravelMap.wrapS = THREE.RepeatWrapping;
+  gravelMap.wrapT = THREE.RepeatWrapping;
+  gravelMap.repeat.set(110, 110);
+  gravelMap.anisotropy = 8;
+  const groundGeo = new THREE.PlaneGeometry(FIELD_HALF * 2, FIELD_HALF * 2, 240, 240);
+  const gp = groundGeo.attributes.position;
+  const shades = new Float32Array(gp.count * 3);
+  for (let i = 0; i < gp.count; i++) {
+    const x = gp.getX(i);
+    const y = gp.getY(i);
+    gp.setZ(i, hfieldHeight(x, y));
+    let shade = 0.86;
+    for (const crater of CRATERS) {
+      const d = Math.hypot(x - crater.x, y - crater.y);
+      if (d < crater.r * 0.85) shade *= 0.7;
+      else if (d < crater.r * 1.2) shade = Math.min(1, shade + 0.08);
+    }
+    shades[i * 3] = shades[i * 3 + 1] = shades[i * 3 + 2] = shade;
+  }
+  groundGeo.setAttribute("color", new THREE.BufferAttribute(shades, 3));
+  groundGeo.computeVertexNormals();
+  const ground = new THREE.Mesh(
+    groundGeo,
+    new THREE.MeshStandardMaterial({
+      map: gravelMap,
+      vertexColors: true,
+      bumpMap: gravelBump(),
+      bumpScale: 0.42,
+      color: 0xffffff,
+      roughness: 0.94,
+      metalness: 0,
+    }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+  plantGravel(scene);
+  plantRelics(scene);
+
+  const variants = [3, 11, 29, 47, 83, 101].map((seed) => rockGeometry(seed));
+  const rockMap = faceTexture();
+  const rockMats = [0.5, 0.58, 0.66, 0.74, 0.82].map(
+    (lightness) =>
+      new THREE.MeshStandardMaterial({
+        map: rockMap,
+        color: new THREE.Color().setHSL(0.02, 0.02, lightness),
+        roughness: 0.97,
+      }),
+  );
+  const rockMeshes: THREE.Mesh[] = [];
+  for (const r of ROCKS) {
+    const radius = Math.max(r.sx, r.sy, r.sz);
+    const geo = variants[Math.floor(r.tint * variants.length) % variants.length];
+    const mesh = new THREE.Mesh(geo, rockMats[Math.floor(r.tint * rockMats.length) % rockMats.length]);
+    mesh.scale.setScalar(radius);
+    const h = hfieldHeight(r.x, r.y);
+    mesh.position.set(r.x, h + rockSolid(r).crown - radius * 0.38, -r.y);
+    mesh.rotation.set(0, r.yaw, 0);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.baseY = mesh.position.y;
+    mesh.userData.baseSy = radius;
+    mesh.userData.drop = radius * 0.42;
+    rockMeshes.push(mesh);
+    scene.add(mesh);
+  }
+
+  const beaconMat = new THREE.MeshStandardMaterial({ color: 0xe7c56a, emissive: 0xe7c56a, emissiveIntensity: 0.35, roughness: 0.45 });
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xe7c56a, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  const route = new THREE.Line(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0xe7c56a, transparent: true, opacity: 0.7 }),
+  );
+  scene.add(route);
+  const beacons = Array.from({ length: 9 }, (_, i) => {
+    const g = new THREE.Group();
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.25, 28), ringMat.clone());
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.06;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.1, 8), beaconMat.clone());
+    pole.position.y = 1.1;
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), beaconMat.clone());
+    cap.position.y = 2.2;
+    const tag = document.createElement("canvas");
+    tag.width = 128;
+    tag.height = 128;
+    const tg = tag.getContext("2d");
+    if (tg) {
+      tg.fillStyle = "#1a160f";
