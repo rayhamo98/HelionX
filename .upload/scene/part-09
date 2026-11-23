@@ -1,0 +1,15 @@
+  flange.position.set(-0.22, 0.41, 0);
+  const antenna = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.02, 0.08), metal);
+  antenna.position.set(-0.22, 1.26, 0);
+  const link = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.32, 6), gold);
+  link.rotation.z = Math.PI / 2;
+  link.position.set(0.56, 0.22, 0.08);
+  const led = new THREE.Mesh(
+    new THREE.SphereGeometry(0.03, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xff4040, emissive: 0xff2020, emissiveIntensity: 1.2 }),
+  );
+  led.position.set(0.2, 0.42, 0.26);
+  g.add(mast, flange, antenna, led, link);
+  return g;
+}
+
