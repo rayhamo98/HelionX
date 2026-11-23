@@ -1,0 +1,122 @@
+    const py = ((e.clientY - r.top) / r.height) * canvas.height;
+    const span = 260 / view.z;
+    const scale = canvas.width / span;
+    const mx = hud.dyn.posX + view.x + (px - canvas.width / 2) / scale;
+    const my = hud.dyn.posY + view.y - (py - canvas.height / 2) / scale;
+    return { mx, my };
+  }
+
+  return (
+    <div className="pointer-events-auto absolute top-20 right-3 z-30 w-[min(460px,94vw)] border border-line bg-[#10161c]/95 p-2">
+      <div className="mb-1 flex items-center justify-between">
+        <p className="font-mono text-[10px] tracking-[0.16em] text-muted">SURFACE MAP · EAST / NORTH</p>
+        <button type="button" className="font-mono text-[11px] text-fg" onClick={onClose}>
+          CLOSE
+        </button>
+      </div>
+      <canvas
+        ref={ref}
+        width={640}
+        height={420}
+        className="h-auto w-full touch-none border border-white/10"
+        onPointerDown={(e) => {
+          drag.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y, moved: false };
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (!d) return;
+          const dx = e.clientX - d.px;
+          const dy = e.clientY - d.py;
+          if (dx * dx + dy * dy > 16) d.moved = true;
+          const span = 260 / view.z;
+          const scale = 640 / span;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const k = 640 / rect.width;
+          setView((v) => ({ ...v, x: d.x - (dx * k) / scale, y: d.y + (dy * k) / scale }));
+        }}
+        onPointerUp={(e) => {
+          const d = drag.current;
+          drag.current = null;
+          if (!d || d.moved) return;
+          const { mx, my } = metersAt(e);
+          let best = "";
+          let bestD = 10;
+          const seen = (x: number, y: number) => hud.trailR.some((p) => (p.x - x) ** 2 + (p.y - y) ** 2 < 196);
+          for (const site of SITES) {
+            const dist = Math.hypot(site.x - mx, site.y - my);
+            if (dist < bestD) {
+              bestD = dist;
+              best = `${site.name} · E ${site.x} m · N ${site.y} m · ${seen(site.x, site.y) ? "scanned" : "not scanned yet"}`;
+            }
+          }
+          setPick(best || `E ${mx.toFixed(0)} m · N ${my.toFixed(0)} m`);
+        }}
+        onWheel={(e) => {
+          e.preventDefault();
+          const next = Math.max(0.45, Math.min(4, view.z * (e.deltaY > 0 ? 0.9 : 1.1)));
+          setView((v) => ({ ...v, z: next }));
+        }}
+      />
+      <p className="mt-1 font-mono text-[11px] text-muted">{pick}</p>
+    </div>
+  );
+}
+
+function Minimap({ hud, open, onOpen }: { hud: HudSnapshot; open: boolean; onOpen: () => void }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#10161c";
+    ctx.fillRect(0, 0, w, h);
+    const span = 180;
+    const s = w / span;
+    const cx = hud.dyn.posX;
+    const cy = hud.dyn.posY;
+    const X = (x: number) => w / 2 + (x - cx) * s;
+    const Y = (y: number) => h / 2 - (y - cy) * s;
+    ctx.strokeStyle = "#24303a";
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.strokeStyle = "rgba(90, 170, 120, 0.35)";
+    ctx.lineWidth = 6;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    hud.trailR.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(180,170,150,0.7)";
+    for (const c of CRATERS) {
+      ctx.beginPath();
+      ctx.arc(X(c.x), Y(c.y), Math.max(2, c.r * s), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#e7c56a";
+    for (const relic of RELICS) {
+      ctx.fillRect(X(relic.x) - 2, Y(relic.y) - 2, 4, 4);
+    }
+    ctx.fillStyle = "#e7c56a";
+    for (const st of hud.task.stations) {
+      ctx.fillStyle = st.hit ? "#7dcea0" : "#e7c56a";
+      ctx.beginPath();
+      ctx.arc(X(st.x), Y(st.y), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#f4f7fa";
+    ctx.beginPath();
+    ctx.moveTo(w / 2, h / 2 - 6);
+    ctx.lineTo(w / 2 + 4, h / 2 + 5);
+    ctx.lineTo(w / 2 - 4, h / 2 + 5);
+    ctx.fill();
+  }, [hud]);
+  return (
+    <button type="button" onClick={onOpen} aria-label="Open map" aria-pressed={open} className={`border ${open ? "border-fg" : "border-line"}`}>
+      <canvas ref={ref} width={176} height={176} className="pointer-events-none h-14 w-14 md:h-28 md:w-28" />
+    </button>
+  );
+}
