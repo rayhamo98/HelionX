@@ -1,0 +1,241 @@
+    const id = this.bodyId.heli;
+    const base = id * 6;
+    const xfrc = this.data.xfrc_applied;
+    xfrc[base] = up[0] * thrust;
+    xfrc[base + 1] = up[1] * thrust;
+    xfrc[base + 2] = up[2] * thrust;
+    xfrc[base + 3] = tqx;
+    xfrc[base + 4] = tqy;
+    xfrc[base + 5] = tqz;
+    const spin = clamp(90 + thrust * 9, 0, 260);
+    this.data.ctrl[6] = spin;
+    this.data.ctrl[7] = -spin;
+    this.heliRpm = (spin * 60) / (2 * Math.PI);
+    this.heliDraw = 28 + (thrust / (HELI_MASS * G)) * 220;
+    this.heliStatus = this.heliWh <= 0 ? "Battery depleted." : status;
+    this.heliAlt = Math.max(0, pz - 0.32);
+    this.heliSpeed = Math.hypot(vx, vy);
+    this.heliHeading = (Math.atan2(fwd[1], fwd[0]) * 180) / Math.PI;
+  }
+
+  private heliAlt = 0;
+  private heliSpeed = 0;
+  private heliHeading = 0;
+  private wheelRpm = 0;
+  private trackX = 0;
+  private trackY = 0;
+  private gradeDeg = 0;
+  private taskId = 1;
+  private taskHit = new Set<number>();
+  private challengeOn = false;
+  private coding = false;
+  private slip = 0;
+  private solarR = 0;
+  private solarH = 0;
+  private drawR = 40;
+  private roverCharging = false;
+  private lrvCharging = false;
+
+  private updateCharge() {
+    const autoRover = this.input.roverMode === "AUTO";
+    const autoLrv = this.lrvOrder === "follow";
+    if (this.roverCharging && this.roverWh / this.roverCap >= 0.996) {
+      this.roverCharging = false;
+      this.note("Perseverance battery full. Its arrays stow.");
+    } else if (!this.roverCharging && this.input.running && autoRover && this.input.vehicle === "rover" && this.roverWh / this.roverCap <= 0.4) {
+      this.roverCharging = true;
+      this.note("Perseverance at 40%. Its arrays open.");
+    }
+    if (this.lrvCharging && this.lrvWh / this.lrvCap >= 0.996) {
+      this.lrvCharging = false;
+      this.note("Lunar rover battery full. Its arrays stow.");
+    } else if (!this.lrvCharging && this.input.running && autoLrv && this.lrvWh / this.lrvCap <= 0.4) {
+      this.lrvCharging = true;
+      this.note("Lunar rover at 40%. Its arrays open.");
+    }
+  }
+
+  private power(dt: number, _s: Float64Array, _axis: { steer: number; throttle: number }) {
+    const sun = this.input.day ? 1 : 0;
+    this.solarR = this.roverCharging ? sun * 740 : 0;
+    this.drawR = this.roverCharging ? 30 : this.input.vehicle === "rover" ? 42 + this.roverThrottle * 220 + this.roverSteer * 16 : 18;
+    const roverFill = this.roverCharging ? 5.5 : 4.2;
+    this.roverWh = clamp(this.roverWh + ((this.solarR - this.drawR) * dt * roverFill) / 3600, 0, this.roverCap);
+    this.solarL = this.lrvCharging ? sun * 260 : 0;
+    this.drawL = this.lrvCharging ? 16 : this.input.vehicle === "lrv" ? 14 + this.lrvSpeed * 55 : 7;
+    const lrvFill = this.lrvCharging ? 22 : 4.2;
+    this.lrvWh = clamp(this.lrvWh + ((this.solarL - this.drawL) * dt * lrvFill) / 3600, 0, this.lrvCap);
+    if (this.roverWh <= 0 && this.input.vehicle !== "lrv" && this.roverStatus.indexOf("power") < 0) {
+      this.roverStatus = "Battery empty. Hold to charge.";
+    }
+    if (this.lrvWh <= 0 && this.input.vehicle === "lrv") this.lrvStatus = "Lunar rover battery empty. Charge.";
+  }
+
+  private capturePoses() {
+    const x = this.data.xpos;
+    const q = this.data.xquat;
+    for (const name of POSE_NAMES) {
+      const id = this.bodyId[name];
+      const p = this.poses[name];
+      p.x = x[id * 3];
+      p.y = x[id * 3 + 1];
+      p.z = x[id * 3 + 2];
+      p.qw = q[id * 4];
+      p.qx = q[id * 4 + 1];
+      p.qy = q[id * 4 + 2];
+      p.qz = q[id * 4 + 3];
+    }
+  }
+
+  private readContacts() {
+    try {
+      const vec = this.data.contact;
+      const n = Math.min(this.data.ncon, vec.size(), 18);
+      this.contacts.length = 0;
+      for (let i = 0; i < n; i++) {
+        const c = vec.get(i);
+        const p = c.pos;
+        if (p && p.length >= 3) this.contacts.push({ x: p[0], y: p[1], z: p[2] });
+        c.delete?.();
+      }
+      vec.delete?.();
+    } catch {
+      this.input.contacts = false;
+      this.contacts.length = 0;
+    }
+  }
+
+  private pushTrail(trail: Xy[], x: number, y: number) {
+    const last = trail[trail.length - 1];
+    if (last && (last.x - x) ** 2 + (last.y - y) ** 2 < 0.04) return;
+    trail.push({ x, y });
+    if (trail.length > 140) trail.shift();
+  }
+
+  private note(text: string) {
+    if (this.log[0] === text) return;
+    this.message = text;
+    this.log.unshift(text);
+    if (this.log.length > 4) this.log.pop();
+  }
+
+  private shockRead(who: "rover" | "lrv") {
+    const names = who === "lrv" ? ["lrv_whl_fl", "lrv_whl_fr", "lrv_whl_rl", "lrv_whl_rr"] : ["wheel_fl", "wheel_fr", "wheel_ml", "wheel_mr", "wheel_rl", "wheel_rr"];
+    const body = who === "lrv" ? this.bodyId.lrv : this.bodyId.rover;
+    if (!body) return names.map(() => 0);
+    const base = this.data.xpos[body * 3 + 2];
+    const lifts = names.map((n) => {
+      const id = this.bodyId[n];
+      return id ? this.data.xpos[id * 3 + 2] - base : 0;
+    });
+    const mid = lifts.reduce((a, b) => a + b, 0) / lifts.length;
+    return lifts.map((v) => Math.max(-1, Math.min(1, (v - mid) / 0.06)));
+  }
+
+  private snapshot(): HudSnapshot {
+    const solIndex = 184 + Math.floor(this.solSeconds / SOL_SECONDS);
+    const tod = ((this.solSeconds % SOL_SECONDS) + SOL_SECONDS) % SOL_SECONDS;
+    const hh = Math.floor(tod / 3600);
+    const mm = Math.floor((tod % 3600) / 60);
+    const ss = Math.floor(tod % 60);
+    const pad = (n: number) => n.toString().padStart(2, "0");
+    const head = (deg: number) => ((deg % 360) + 360) % 360;
+    const rp = this.poses.rover;
+    const focus = this.input.vehicle === "lrv" ? this.poses.lrv : rp;
+    const focusYaw = this.input.vehicle === "lrv" ? this.lrvYaw : this.yaw;
+    let rockRange = 0;
+    let rockBearing = 0;
+    let rockSize = 0;
+    let best = 1e9;
+    for (const rock of ROCKS) {
+      const dx = rock.x - focus.x;
+      const dy = rock.y - focus.y;
+      const d = Math.hypot(dx, dy);
+      if (d >= best) continue;
+      best = d;
+      rockRange = d;
+      rockBearing = (wrapPi(Math.atan2(dy, dx) - focusYaw) * 180) / Math.PI;
+      rockSize = Math.max(rock.sx, rock.sy, rock.sz) * 2;
+    }
+    let relicName = "none";
+    let relicRange = 0;
+    let relicBearing = 0;
+    let bestRelic = 1e9;
+    for (const relic of RELICS) {
+      const dx = relic.x - focus.x;
+      const dy = relic.y - focus.y;
+      const d = Math.hypot(dx, dy);
+      if (d >= bestRelic) continue;
+      bestRelic = d;
+      relicRange = d;
+      relicName = `${relic.mission} ${relic.name}`;
+      relicBearing = (wrapPi(Math.atan2(dy, dx) - focusYaw) * 180) / Math.PI;
+    }
+    return {
+      day: this.input.day,
+      vehicle: this.input.vehicle,
+      cam: this.input.cam,
+      contactsOn: this.input.contacts,
+      sound: this.input.sound,
+      sol: `SOL ${solIndex}`,
+      clock: `${pad(hh)}:${pad(mm)}:${pad(ss)}`,
+      message: this.message,
+      log: this.log.slice(),
+      running: this.input.running,
+      charging: this.input.vehicle === "lrv" ? this.lrvCharging : this.roverCharging,
+      roverCharging: this.roverCharging,
+      lrvCharging: this.lrvCharging,
+      pace: this.input.pace,
+      lamps: {
+        front: (this.input.vehicle === "lrv" ? this.input.lrvLamps : this.input.roverLamps).front,
+        side: (this.input.vehicle === "lrv" ? this.input.lrvLamps : this.input.roverLamps).side,
+        rear: (this.input.vehicle === "lrv" ? this.input.lrvLamps : this.input.roverLamps).rear,
+      },
+      alert: this.alert,
+      code: {
+        on: this.script !== null,
+        line: this.script && this.scriptI < this.script.length ? this.script[this.scriptI].line : 0,
+        total: this.script?.length ?? 0,
+        note: this.scriptNote,
+      },
+      task: this.taskState(),
+      wp: this.wp,
+      phase: this.phase,
+      trailR: this.trailR.slice(),
+      trailH: this.trailH.slice(),
+      rover: {
+        mode: this.input.roverMode,
+        battery: (this.roverWh / this.roverCap) * 100,
+        solarW: this.solarR,
+        drawW: this.drawR,
+        speed: this.speed,
+        heading: head((this.yaw * 180) / Math.PI),
+        altitude: 0,
+        distance: this.roverDist,
+        status: this.roverStatus,
+      },
+      lrv: {
+        mode: this.lrvOrder === "follow" ? "AUTO" : "MANUAL",
+        battery: (this.lrvWh / this.lrvCap) * 100,
+        solarW: this.solarL,
+        drawW: this.drawL,
+        speed: this.lrvSpeed,
+        heading: head((this.lrvYaw * 180) / Math.PI),
+        altitude: 0,
+        distance: this.lrvDist,
+        status: this.lrvStatus,
+      },
+      heli: {
+        mode: this.input.heliMode,
+        battery: (this.heliWh / this.heliCap) * 100,
+        solarW: this.solarH,
+        drawW: this.heliDraw,
+        speed: this.heliSpeed,
+        heading: head(this.heliHeading),
+        altitude: this.heliAlt,
+        distance: this.heliDist,
+        status: this.heliStatus,
+      },
+      dyn: {
+        steerDeg: (this.steer[0] * 180) / Math.PI,
+        throttle: this.dbg.throttle,

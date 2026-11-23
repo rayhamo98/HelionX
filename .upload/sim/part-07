@@ -1,0 +1,90 @@
+        wpDist: this.wpDist,
+        herrDeg: (this.herr * 180) / Math.PI,
+        thrustN: this.heliThrust,
+        weightN: HELI_MASS * G,
+        rpm: this.heliRpm,
+        tiltDeg: (this.heliTilt * 180) / Math.PI,
+        mmrtgW: MMRTG_W,
+        rockRange,
+        rockBearing,
+        rockSize,
+        slip: this.slip,
+        wheelRpm: this.wheelRpm,
+        posX: focus.x,
+        posY: focus.y,
+        gradeDeg: this.input.vehicle === "lrv" ? this.lrvGrade : this.gradeDeg,
+        latG: ((this.input.vehicle === "lrv" ? this.lrvSpeed : this.speed) * (this.input.vehicle === "lrv" ? (this.data.qvel[this.lrvDof + 5] ?? 0) : (this.data.qvel[5] ?? 0))) / 1.62,
+        shocks: this.shockRead(this.input.vehicle === "lrv" ? "lrv" : "rover"),
+        relicName,
+        relicRange,
+        relicBearing,
+      },
+    };
+  }
+}
+
+// Gamepad start is ignored; keyboard and on-screen controls own mode changes.
+
+declare global {
+  interface Window {
+    __controlsTest?: {
+      getYaw: () => number;
+      getSpeed: () => number;
+      getSteps?: () => number;
+      tick?: (frames: number) => void;
+      getLrvSpeed?: () => number;
+      setKeys?: (codes: string[]) => void;
+      hold?: (codes: string[]) => void;
+      ride?: (id: "rover" | "lrv") => void;
+      setSteer?: (v: number) => void;
+      getDbg?: () => { mode: string };
+    };
+  }
+}
+
+export function installProbe(sim: MissionSim) {
+  window.__controlsTest = {
+    getYaw: () => sim.yaw,
+    getSpeed: () => sim.speed,
+    getSteps: () => sim.qaSteps(),
+    tick: (frames: number) => {
+      for (let i = 0; i < frames; i++) sim.frame(0.016);
+    },
+    getLrvSpeed: () => sim.hud.lrv.speed,
+    getDbg: () => sim.dbg,
+    hold: (codes: string[]) => {
+      sim.input.qa = codes.length ? codes : null;
+      sim.input.running = true;
+    },
+    ride: (id: "rover" | "lrv") => {
+      sim.input.vehicle = id;
+      sim.input.running = true;
+      sim.input.roverMode = "MANUAL";
+      sim.input.qa = null;
+    },
+    setKeys: (codes: string[]) => {
+      sim.input.qa = codes.length ? codes : null;
+      if (sim.input.qa) {
+        sim.input.vehicle = "rover";
+        sim.input.roverMode = "MANUAL";
+        sim.input.running = true;
+      }
+    },
+    setSteer: (v: number) => {
+      sim.input.joyX = clamp(-v, -1, 1);
+      sim.input.vehicle = "rover";
+      sim.input.roverMode = "MANUAL";
+      sim.input.running = true;
+    },
+  };
+}
+
+export async function loadMission(input: Input) {
+  const loadMujoco = (await import("@mujoco/mujoco")).default;
+  const mujoco = (await loadMujoco()) as unknown as MujocoApi;
+  const model = mujoco.MjModel.from_xml_string(buildMissionXml());
+  const data = new mujoco.MjData(model);
+  const sim = new MissionSim(mujoco, model, data, input);
+  sim.settle();
+  return sim;
+}
