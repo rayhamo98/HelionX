@@ -1,0 +1,227 @@
+        <div className="flex min-h-full w-max min-w-full font-mono text-[13px] leading-5">
+          <div className="sticky left-0 z-10 w-10 shrink-0 select-none border-r border-white/10 bg-[#1e1e1e] py-2 pr-2 text-right text-[#858585]">
+            {lines.map((_, i) => (
+              <div key={i} className={i + 1 === mark ? "bg-white/10 text-white" : ""}>
+                {i + 1}
+              </div>
+            ))}
+          </div>
+          <div className="relative min-h-full">
+            {mark > 0 ? (
+              <div className="pointer-events-none absolute right-0 left-0 bg-white/[0.06]" style={{ top: 8 + (mark - 1) * 20, height: 20 }} />
+            ) : null}
+            <pre className="pointer-events-none m-0 px-3 py-2 whitespace-pre text-[#d4d4d4]">
+              {lines.map((line, i) => (
+                <span key={i}>
+                  {paintLine(line, lang)}
+                  {i < lines.length - 1 ? "\n" : null}
+                </span>
+              ))}
+            </pre>
+            <textarea
+              ref={area}
+              value={source}
+              spellCheck={false}
+              wrap="off"
+              onChange={(e) => {
+                onChange(e.target.value);
+                remember(e.target);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Tab") return;
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart;
+                const pad = lang === "cpp" ? "    " : "    ";
+                const next = `${source.slice(0, start)}${pad}${source.slice(el.selectionEnd)}`;
+                onChange(next);
+                requestAnimationFrame(() => {
+                  el.selectionStart = start + pad.length;
+                  el.selectionEnd = start + pad.length;
+                  setCursor(start + pad.length);
+                });
+              }}
+              onClick={(e) => remember(e.currentTarget)}
+              onKeyUp={(e) => remember(e.currentTarget)}
+              className="absolute inset-0 m-0 h-full w-full resize-none overflow-hidden bg-transparent px-3 py-2 font-mono text-[13px] leading-5 whitespace-pre text-transparent caret-[#d4d4d4] outline-none"
+            />
+          </div>
+        </div>
+      </div>
+      <div className={`flex items-center justify-between px-2 py-0.5 font-mono text-[10px] text-white ${error ? "bg-[#a1260d]" : "bg-[#007acc]"}`}>
+        <span className="truncate">{error || status}</span>
+        <span className="shrink-0 pl-2">
+          {lang === "cpp" ? "C++" : "Python"} · Ln {mark}
+        </span>
+      </div>
+      <p className="border-t border-[#3c3c3c] bg-[#252526] px-3 py-2 text-[12px] leading-snug text-[#d4d4d4]">{note}</p>
+    </div>
+  );
+}
+
+export function MissionApp() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const inputRef = useRef<Input | null>(null);
+  if (!inputRef.current) inputRef.current = new Input();
+  const input = inputRef.current;
+  const simRef = useRef<MissionSim | null>(null);
+  const sceneRef = useRef<SceneHandle | null>(null);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const [error, setError] = useState("");
+  const [started, setStarted] = useState(false);
+  const [hud, setHud] = useState<HudSnapshot>(EMPTY);
+  const [brief, setBrief] = useState(false);
+  const [codeOpen, setCodeOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [challengeId, setChallengeId] = useState(1);
+  const [lang, setLang] = useState<LabLang>("python");
+  const [sources, setSources] = useState<Record<LabLang, string>>({ python: SQUARE_SCRIPT, cpp: CPP_SCRIPT });
+  const [codeError, setCodeError] = useState("");
+  const hudRef = useRef(EMPTY);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let dead = false;
+    let scene: SceneHandle | null = null;
+    try {
+      scene = createScene(canvas);
+      sceneRef.current = scene;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "WebGL unavailable");
+      setPhase("error");
+      return;
+    }
+    const box = canvas.parentElement;
+    const resize = () => {
+      if (!box || !scene) return;
+      const w = box.clientWidth;
+      const h = box.clientHeight;
+      scene.resize(w, h);
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    if (box) ro.observe(box);
+
+    loadMission(input)
+      .then((sim) => {
+        if (dead) return;
+        simRef.current = sim;
+        installProbe(sim);
+        setPhase("ready");
+        setHud(sim.hud);
+        hudRef.current = sim.hud;
+      })
+      .catch((err) => {
+        if (dead) return;
+        setError(err instanceof Error ? err.message : "MuJoCo failed to start");
+        setPhase("error");
+      });
+
+    let raf = 0;
+    let last = performance.now();
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const sim = simRef.current;
+      if (sim && scene) {
+        try {
+          sim.frame(dt);
+          scene.render(sim, dt);
+        } catch (err) {
+          (window as unknown as { __simError?: string }).__simError = err instanceof Error ? err.stack ?? err.message : String(err);
+          cancelAnimationFrame(raf);
+          return;
+        }
+        if (input.sound) {
+          try {
+            const a = ensureTone();
+            const level = sim.input.running ? Math.min(0.03, 0.004 + sim.speed * 0.006 + sim.hud.heli.speed * 0.008) : 0;
+            a.gain.gain.setTargetAtTime(level, a.ctx.currentTime, 0.08);
+          } catch {
+            input.sound = false;
+          }
+        } else if (tone) {
+          tone.gain.gain.setTargetAtTime(0, tone.ctx.currentTime, 0.08);
+        }
+        if (sim.hud !== hudRef.current) {
+          hudRef.current = sim.hud;
+          setHud(sim.hud);
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+
+    const down = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
+      input.down(e.code, e.repeat);
+    };
+    const up = (e: KeyboardEvent) => input.up(e.code);
+    const blur = () => input.clearHeld();
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+
+    return () => {
+      dead = true;
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+      scene?.dispose();
+    };
+  }, [input]);
+
+  function tap(code: string) {
+    input.down(code, false);
+    input.up(code);
+  }
+
+  function release() {
+    input.running = true;
+    setStarted(true);
+  }
+
+  function runSequence(text: string, language: LabLang = lang) {
+    setSources((prev) => ({ ...prev, [language]: text }));
+    setLang(language);
+    setCodeOpen(true);
+    const sim = simRef.current;
+    if (!sim) {
+      setCodeError("Simulator is still starting.");
+      return;
+    }
+    const err = sim.runScript(text, language);
+    setCodeError(err ?? "");
+    if (!err) setStarted(true);
+  }
+
+  const h = hud;
+  const craft = h.vehicle === "lrv" ? h.lrv : h.rover;
+  const d = h.dyn;
+
+  return (
+    <div className="safe-pad relative h-dvh w-full touch-none overflow-hidden bg-bg text-fg select-none">
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
+
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 p-3 md:p-4">
+        <div className="flex items-start gap-2">
+          <div className="pointer-events-auto border border-line bg-surface/45 px-3 py-2 backdrop-blur-[2px]">
+            <div className="font-mono text-[10px] tracking-[0.18em] text-muted">HELIONX · LUNAR SOUTH · 6×6</div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <span className="font-mono text-sm text-fg">{h.sol}</span>
+              <span className="font-mono text-sm text-muted">MET {h.clock}</span>
+              <span className="font-mono text-[11px] text-muted">g 1.62</span>
+              <span className={`font-mono text-[11px] ${h.task.won ? "text-fg" : "text-muted"}`}>
+                {h.task.armed ? `C${h.task.id} ${h.task.score}/${h.task.total}${h.task.won ? " WIN" : ""}` : ""}
+              </span>
+            </div>
+            <div className="mt-2">
+              <div className="flex justify-between font-mono text-[10px] text-muted">
+                <span className={craft.battery <= 40 ? "text-mars" : "text-fg"}>BAT {Math.round(craft.battery)}%</span>
+                <span>{h.charging ? "CHARGING" : "SOLAR"} {Math.round(craft.solarW)} W</span>
+              </div>
