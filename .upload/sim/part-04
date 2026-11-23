@@ -1,0 +1,227 @@
+      if (Math.abs(err) < 0.07 && speed < 0.2) done();
+    } else if (cmd.op === "drive") {
+      const dist = Math.hypot(px - mark.x, py - mark.y);
+      const yawErr = wrapPi(mark.yaw - heading);
+      steer = clamp(yawErr / 0.45, -1, 1);
+      const sign = cmd.meters >= 0 ? 1 : -1;
+      const left = Math.max(0, Math.abs(cmd.meters) - dist);
+      throttle = sign * this.scriptThrottle * (left < 1.2 ? 0.45 : 1);
+      status = `L${cmd.line} ${label} drive ${dist.toFixed(1)} / ${Math.abs(cmd.meters).toFixed(1)} m`;
+      if (speed < 0.03) mark.stuck += dt;
+      else mark.stuck = 0;
+      if (dist >= Math.abs(cmd.meters)) done();
+      else if (mark.stuck > 5) {
+        this.scriptNote = `L${cmd.line} halted. The wheels are not moving.`;
+        this.note(this.scriptNote);
+        this.scriptI = list.length;
+        this.cmdMark = null;
+        return;
+      }
+    } else if (cmd.op === "goto") {
+      const goal = this.safePoint(cmd.x, cmd.y);
+      const dx = goal.x - px;
+      const dy = goal.y - py;
+      const dist = Math.hypot(dx, dy);
+      let aim = this.steerAround(px, py, goal.x, goal.y);
+      if (mark.stuck > 2) {
+        const flip = Math.floor(mark.stuck / 3) % 2 === 0 ? 1 : -1;
+        aim = wrapPi(aim + flip * 1.05);
+      }
+      const err = wrapPi(aim - heading);
+      steer = clamp(err / 0.4, -1, 1);
+      pivot = Math.abs(err) > 0.85;
+      throttle = Math.abs(err) > 1.05 ? 0.22 : this.scriptThrottle;
+      status = `L${cmd.line} ${label} goto ${cmd.x}, ${cmd.y}  ${dist.toFixed(1)} m`;
+      if (speed < 0.04 && dist > 2.2) mark.stuck += dt;
+      else mark.stuck = 0;
+      if (dist < 1.7) done();
+      else if (mark.stuck > 16) {
+        this.scriptNote = `L${cmd.line} halted. Could not reach ${cmd.x}, ${cmd.y}.`;
+        this.note(this.scriptNote);
+        this.scriptI = list.length;
+        this.cmdMark = null;
+        return;
+      }
+    } else if (cmd.op === "cardinal") {
+      const want = cmd.dir === "e" ? 0 : cmd.dir === "n" ? Math.PI / 2 : cmd.dir === "w" ? Math.PI : -Math.PI / 2;
+      const dist = Math.hypot(px - mark.x, py - mark.y);
+      const aim = this.steerAround(px, py, px + Math.cos(want) * 6, py + Math.sin(want) * 6);
+      const err = wrapPi(aim - heading);
+      steer = clamp(err / 0.4, -1, 1);
+      throttle = Math.abs(err) > 0.9 ? 0.3 : this.scriptThrottle * (cmd.meters - dist < 1.2 ? 0.45 : 1);
+      const word = cmd.dir === "e" ? "east" : cmd.dir === "n" ? "north" : cmd.dir === "w" ? "west" : "south";
+      status = `L${cmd.line} ${label} ${word} ${dist.toFixed(1)} / ${cmd.meters.toFixed(1)} m`;
+      if (speed < 0.04 && dist < cmd.meters) mark.stuck += dt;
+      else mark.stuck = 0;
+      if (dist >= cmd.meters) done();
+      else if (mark.stuck > 10) {
+        this.scriptNote = `L${cmd.line} halted. Could not finish ${word}.`;
+        this.note(this.scriptNote);
+        this.scriptI = list.length;
+        this.cmdMark = null;
+        return;
+      }
+    }
+    this.motion.who = who;
+    this.motion.steer = steer;
+    this.motion.throttle = throttle;
+    this.motion.pivot = pivot;
+    this.motion.status = status;
+    this.scriptNote = status;
+  }
+
+  private guard(
+    x: number,
+    y: number,
+    heading: number,
+    vx: number,
+    vy: number,
+    throttle: number,
+    body: number,
+    dof: number,
+  ) {
+    let bestGap = 1e9;
+    let best: Hazard | null = null;
+    let tx = 0;
+    let ty = 0;
+    const hx = Math.cos(heading);
+    const hy = Math.sin(heading);
+    const halfL = body > 1.3 ? 1.6 : 1.35;
+    const halfW = body > 1.3 ? 0.95 : 0.78;
+    const hazards = [...HAZARDS];
+    const rid = this.bodyId.rover;
+    const lid = this.bodyId.lrv;
+    if (rid) hazards.push({ name: "Perseverance", x: this.data.xpos[rid * 3], y: this.data.xpos[rid * 3 + 1], r: 1.8, warn: 6, stop: 0.7 });
+    if (lid) hazards.push({ name: "lunar rover", x: this.data.xpos[lid * 3], y: this.data.xpos[lid * 3 + 1], r: 2.0, warn: 6, stop: 0.7 });
+    for (const h of hazards) {
+      if (Math.hypot(h.x - x, h.y - y) < 1.3) continue;
+      const dx = h.x - x;
+      const dy = h.y - y;
+      const dist = Math.hypot(dx, dy);
+      const dirx = dx / (dist || 1);
+      const diry = dy / (dist || 1);
+      const along = dirx * hx + diry * hy;
+      const side = dirx * -hy + diry * hx;
+      const extent = Math.hypot(halfL * along, halfW * side);
+      const gap = dist - h.r - extent;
+      if (gap >= bestGap) continue;
+      bestGap = gap;
+      best = h;
+      tx = dirx;
+      ty = diry;
+    }
+    if (!best || bestGap > best.warn) return { throttle, text: "" };
+    if (this.coding && bestGap > 0.4) return { throttle, text: bestGap < 4 ? `${best.name} ahead. Going around.` : "" };
+    const closing = vx * tx + vy * ty;
+    const fwd = Math.cos(heading) * tx + Math.sin(heading) * ty;
+    const toward = (throttle > 0.02 && fwd > 0.2) || (throttle < -0.02 && fwd < -0.2);
+    const stopAt = this.coding ? 0.35 : best.stop;
+    const hard = !this.coding || fwd > 0.72;
+    let next = throttle;
+    let text = `${best.name} is close, ${Math.max(0, bestGap).toFixed(1)} m.`;
+    if (bestGap < stopAt && hard && (toward || closing > 0.05)) {
+      if (toward) next = 0;
+      text = `Collision alert. ${best.name} is close. Stop and change direction.`;
+      if (closing > 0) {
+        const qv = this.data.qvel;
+        qv[dof] -= tx * closing * 0.85;
+        qv[dof + 1] -= ty * closing * 0.85;
+      }
+      if (text !== this.proxNoted) {
+        this.proxNoted = text;
+        this.note(text);
+      }
+    }
+    return { throttle: next, text };
+  }
+
+  private composeAlert() {
+    const ridingLrv = this.input.vehicle === "lrv";
+    this.alert = (ridingLrv ? this.lrvProx : this.roverProx) || (ridingLrv ? this.roverProx : this.lrvProx);
+  }
+
+  private bodyHeading(id: number) {
+    const q = this.data.xquat;
+    const w = q[id * 4] ?? 1;
+    const x = q[id * 4 + 1] ?? 0;
+    const y = q[id * 4 + 2] ?? 0;
+    const z = q[id * 4 + 3] ?? 0;
+    const fx = 1 - 2 * (y * y + z * z);
+    const fy = 2 * (x * y + w * z);
+    return Math.atan2(fy, fx);
+  }
+
+  private easeCoast(dof: number, x: number, y: number, _pvx: number, _pvy: number, dt: number, _radius: number, wheels: { qvel: Float64Array }[], heading: number) {
+    const qv = this.data.qvel;
+    let vx = qv[dof] ?? 0;
+    let vy = qv[dof + 1] ?? 0;
+    const yaw = qv[dof + 5] ?? 0;
+    qv[dof + 5] = Math.abs(yaw) < 0.05 ? 0 : yaw * 0.4;
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    const along = vx * fx + vy * fy;
+    const sideX = vx - fx * along;
+    const sideY = vy - fy * along;
+    vx = fx * along + sideX * 0.35;
+    vy = fy * along + sideY * 0.35;
+    const speed = Math.hypot(vx, vy);
+    const rise = hfieldHeight(x + fx * 1.5, y + fy * 1.5) - hfieldHeight(x, y);
+    const steep = rise < -0.7;
+    const next = Math.max(0, speed - (steep ? 0.12 : 0.85) * dt);
+    if (next < 0.03) {
+      qv[dof] = 0;
+      qv[dof + 1] = 0;
+      qv[dof + 5] = 0;
+    } else {
+      const scale = next / Math.max(speed, 1e-4);
+      qv[dof] = vx * scale;
+      qv[dof + 1] = vy * scale;
+    }
+    for (const wheel of wheels) {
+      const w = wheel.qvel[0] ?? 0;
+      wheel.qvel[0] = Math.abs(w) < 0.8 ? 0 : w * 0.5;
+    }
+  }
+
+  private orderLrv(step: Extract<RoverCmd, { op: "lrv" }>) {
+    if (step.method === "stop") {
+      this.lrvOrder = "hold";
+      this.lrvStatus = "Lunar rover stopped.";
+    } else {
+      this.lrvOrder = "follow";
+      this.lrvStatus = "Lunar rover following.";
+    }
+    this.note(this.lrvStatus);
+  }
+
+  private driveLrv(dt: number, axis: { steer: number; throttle: number }, live: boolean) {
+    const id = this.bodyId.lrv;
+    const x = this.data.xpos[id * 3];
+    const y = this.data.xpos[id * 3 + 1];
+    const heading = this.bodyHeading(id);
+    const dof = this.lrvDof;
+    const qv = this.data.qvel;
+    this.lrvSpeed = Math.hypot(qv[dof] ?? 0, qv[dof + 1] ?? 0);
+    this.lrvYaw = heading;
+    this.lrvDist += this.lrvSpeed * dt;
+    const rise = hfieldHeight(x + Math.cos(heading) * 1.6, y + Math.sin(heading) * 1.6) - hfieldHeight(x, y);
+    this.lrvGrade = (Math.atan2(rise, 1.6) * 180) / Math.PI;
+    const riding = this.input.vehicle === "lrv";
+    let steerCmd = 0;
+    let throttle = 0;
+    let pivot = false;
+    const handsOff = Math.abs(axis.steer) < 0.08 && Math.abs(axis.throttle) < 0.08;
+    const stick = riding && live && !handsOff && !this.lrvCharging;
+    if (this.motion.who === "lrv" && !stick) {
+      steerCmd = this.motion.steer;
+      throttle = this.motion.throttle;
+      pivot = this.motion.pivot;
+      this.lrvStatus = this.motion.status;
+    } else if (stick) {
+      this.lrvOrder = "hold";
+      steerCmd = axis.steer;
+      throttle = axis.throttle;
+      this.lrvStatus = "Driving the lunar rover.";
+    } else if (riding && this.lrvCharging) {
+      this.lrvStatus = this.input.day ? "Lunar rover parked, charging on its own." : "Lunar rover parked, waiting for sun.";
+    } else if (this.lrvOrder === "follow") {
