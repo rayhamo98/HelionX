@@ -1,0 +1,255 @@
+    if (y > limit) ny = limit;
+    else if (y < -limit) ny = -limit;
+    const hit = nx !== x || ny !== y;
+    if (!hit) {
+      this.edgeNote[who] = false;
+      return;
+    }
+    q[0] = nx;
+    q[1] = ny;
+    const qv = this.data.qvel;
+    if (nx !== x) qv[dof] = x > 0 ? Math.min(0, qv[dof] ?? 0) : Math.max(0, qv[dof] ?? 0);
+    if (ny !== y) qv[dof + 1] = y > 0 ? Math.min(0, qv[dof + 1] ?? 0) : Math.max(0, qv[dof + 1] ?? 0);
+    if (!this.edgeNote[who]) {
+      this.edgeNote[who] = true;
+      this.note("Turn around. You can't go further.");
+    }
+  }
+
+  private keepUpright() {
+    const qv = this.data.qvel;
+    const soften = (i: number) => {
+      const w = qv[i] ?? 0;
+      if (Math.abs(w) > 1.15) qv[i] = w * 0.9;
+    };
+    soften(3);
+    soften(4);
+    const ld = this.lrvDof;
+    if (ld > 4) {
+      soften(ld + 3);
+      soften(ld + 4);
+    }
+    for (const j of this.bogieJ) {
+      const q = j.qpos[0] ?? 0;
+      let v = (j.qvel[0] ?? 0) * 0.78;
+      v -= q * 8;
+      j.qvel[0] = v;
+    }
+  }
+
+  private pressRocks(dt: number) {
+    const size = this.model.geom_size;
+    const pos = this.model.geom_pos;
+    if (!size || !pos || this.rockGeom.length === 0) return;
+    const wheels = ["wheel_fl", "wheel_fr", "wheel_ml", "wheel_mr", "wheel_rl", "wheel_rr"];
+    const wx: number[] = [];
+    const wy: number[] = [];
+    for (const name of wheels) {
+      const id = this.bodyId[name];
+      wx.push(this.data.xpos[id * 3]);
+      wy.push(this.data.xpos[id * 3 + 1]);
+    }
+    const rx = this.data.xpos[this.bodyId.rover * 3];
+    const ry = this.data.xpos[this.bodyId.rover * 3 + 1];
+    for (let i = 0; i < this.rockGeom.length; i++) {
+      const g = this.rockGeom[i];
+      if ((g.x - rx) ** 2 + (g.y - ry) ** 2 > 64) continue;
+      let near = 99;
+      for (let w = 0; w < wx.length; w++) {
+        const d = Math.hypot(wx[w] - g.x, wy[w] - g.y);
+        if (d < near) near = d;
+      }
+      if (near < g.r + 1.15) {
+        const rate = g.r < 0.55 ? 8 : 1.1;
+        this.rockCrush[i] = Math.min(1, this.rockCrush[i] + dt * rate);
+      }
+      const c = this.rockCrush[i];
+      if (c <= 0) continue;
+      size[g.id * 3 + 2] = Math.max(0.02, g.rz * (1 - 0.84 * c));
+      pos[g.id * 3 + 2] = g.z0 - g.rz * c;
+    }
+  }
+
+  private driveRover(dt: number, s: Float64Array, axis: { steer: number; throttle: number }, live: boolean) {
+    this.dbg.q = this.steerJ[0] ? this.steerJ[0].qpos[0] : -1;
+    const px = s[0];
+    const py = s[1];
+    const vx = s[3];
+    const vy = s[4];
+    const fx = s[13];
+    const fy = s[14];
+    const heading = Math.atan2(fy, fx);
+    this.yaw = heading;
+    this.speed = Math.hypot(vx, vy);
+    this.roverDist += this.speed * dt;
+
+    let steerCmd = 0;
+    let throttle = 0;
+    let pivot = false;
+    let status = "Holding.";
+    const scriptBusy = this.script !== null && this.scriptI < this.script.length;
+    if (!live) {
+      status = "Pre-release hold.";
+    } else if (this.motion.who === "rover") {
+      steerCmd = this.motion.steer;
+      throttle = this.motion.throttle;
+      pivot = this.motion.pivot;
+      status = this.motion.status;
+    } else if (scriptBusy) {
+      status = "Holding. The sequence is on the lunar rover.";
+    } else if (this.input.roverMode === "CODE") {
+      status = this.scriptNote || "Sequence complete. Holding.";
+    } else if (this.input.vehicle === "lrv") {
+      status = "Holding while the lunar rover is driven.";
+    } else {
+      const handsOff = Math.abs(axis.throttle) < 0.08 && Math.abs(axis.steer) < 0.08;
+      if (handsOff) {
+        status = this.speed > 0.08 ? "Coasting." : "Stopped.";
+      } else {
+        steerCmd = axis.steer;
+        throttle = axis.throttle;
+        status = "Manual drive.";
+      }
+    }
+    if (this.roverCharging) {
+      steerCmd = 0;
+      throttle = 0;
+      status = this.input.day ? "Parked. Perseverance arrays charging." : "Parked. Waiting for sun.";
+    }
+
+    const pace = this.input.pace;
+    const paceCmd = pace === "slow" ? 0.55 : pace === "climb" ? 1 : 0.9;
+    const paceCap = pace === "slow" ? 0.7 : pace === "climb" ? 2.15 : 1.55;
+    const paceTorque = pace === "slow" ? 0.75 : 1;
+    throttle *= paceCmd;
+
+    const juice = this.roverWh <= 0 ? 0 : this.roverWh < this.roverCap * 0.05 ? 0.4 : 1;
+    throttle *= juice;
+    const prox = this.guard(px, py, heading, vx, vy, throttle, 1.15, 0);
+    throttle = prox.throttle;
+    if (prox.text) status = prox.text;
+    this.roverProx = prox.text;
+    const targets = [steerCmd * 0.48, steerCmd * 0.48, -steerCmd * 0.32, -steerCmd * 0.32];
+    const maxStep = 4.2 * dt;
+    for (let i = 0; i < 4; i++) {
+      const d = clamp(targets[i] - this.steer[i], -maxStep, maxStep);
+      this.steer[i] += d;
+      this.steerJ[i].qpos[0] = this.steer[i];
+      this.steerJ[i].qvel[0] = 0;
+    }
+    const mix = pivot ? 0.55 : 0.08;
+    const left = pivot ? -steerCmd : clamp(throttle - steerCmd * mix, -1, 1);
+    const right = pivot ? steerCmd : clamp(throttle + steerCmd * mix, -1, 1);
+    const ctrl = this.data.ctrl;
+    ctrl[0] = left;
+    ctrl[2] = left;
+    ctrl[4] = left;
+    ctrl[1] = right;
+    ctrl[3] = right;
+    ctrl[5] = right;
+    const torque = paceTorque * juice;
+    ctrl[0] *= torque;
+    ctrl[1] *= torque;
+    ctrl[2] *= torque;
+    ctrl[3] *= torque;
+    ctrl[4] *= torque;
+    ctrl[5] *= torque;
+    if (this.speed > paceCap && Math.abs(throttle) > 0.02) {
+      const cut = paceCap / this.speed;
+      this.data.qvel[0] *= cut;
+      this.data.qvel[1] *= cut;
+    }
+    if (this.roverCharging) {
+      const qv = this.data.qvel;
+      qv[0] *= 0.72;
+      qv[1] *= 0.72;
+      qv[5] *= 0.8;
+      for (const j of this.driveJ) j.qvel[0] *= 0.5;
+    }
+
+    const id = this.bodyId.rover;
+    const base = id * 6;
+    const xfrc = this.data.xfrc_applied;
+    xfrc[base] = 0;
+    xfrc[base + 1] = 0;
+    xfrc[base + 2] = 0;
+    xfrc[base + 3] = 0;
+    xfrc[base + 4] = 0;
+    xfrc[base + 5] = 0;
+    if (live && pivot) {
+      const yawRate = this.data.qvel[5] ?? 0;
+      const yawTarget = steerCmd * 0.35;
+      xfrc[base + 5] = clamp((yawTarget - yawRate) * 260, -320, 320) * juice;
+    }
+    let omega = 0;
+    for (const j of this.driveJ) omega += Math.abs(j.qvel[0] ?? 0);
+    this.wheelRpm = this.driveJ.length ? ((omega / this.driveJ.length) * 60) / (2 * Math.PI) : 0;
+    const vWheel = (omega / Math.max(1, this.driveJ.length)) * 0.252;
+    this.slip = vWheel > 0.05 ? clamp(1 - this.speed / vWheel, -0.5, 1) : 0;
+    this.wpDist = Math.hypot(ROVER_WAYPOINTS[this.wp].x - px, ROVER_WAYPOINTS[this.wp].y - py);
+    const desired = Math.atan2(ROVER_WAYPOINTS[this.wp].y - py, ROVER_WAYPOINTS[this.wp].x - px);
+    this.herr = wrapPi(desired - heading);
+    this.trackX = px;
+    this.trackY = py;
+    const rise = hfieldHeight(px + Math.cos(heading) * 2.4, py + Math.sin(heading) * 2.4) - hfieldHeight(px, py);
+    this.gradeDeg = (Math.atan2(rise, 2.4) * 180) / Math.PI;
+    this.scoreStations(px, py);
+    if (this.script && this.scriptI >= this.script.length) this.coding = false;
+    this.roverStatus = status;
+    this.roverThrottle = Math.abs(throttle);
+    this.roverSteer = Math.abs(steerCmd);
+    this.holdLine(0, heading, steerCmd, throttle, pivot);
+    this.roverCoasting =
+      live &&
+      !this.roverCharging &&
+      Math.abs(throttle) < 0.02 &&
+      Math.abs(steerCmd) < 0.02 &&
+      !pivot;
+    this.dbg.steer = steerCmd;
+    this.dbg.throttle = throttle;
+    this.dbg.left = left;
+    this.dbg.right = right;
+    this.dbg.qCmd = this.steer[0];
+    this.dbg.mode = `zR=${s[2].toFixed(2)}`;
+  }
+
+  private holdLine(dof: number, heading: number, steerCmd: number, throttle: number, pivot: boolean) {
+    if (pivot || Math.abs(steerCmd) > 0.05 || Math.abs(throttle) < 0.04) return;
+    const qv = this.data.qvel;
+    const yaw = qv[dof + 5] ?? 0;
+    qv[dof + 5] = yaw * 0.72;
+    const vx = qv[dof] ?? 0;
+    const vy = qv[dof + 1] ?? 0;
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    const along = vx * fx + vy * fy;
+    qv[dof] = fx * along + (vx - fx * along) * 0.4;
+    qv[dof + 1] = fy * along + (vy - fy * along) * 0.4;
+  }
+
+  private roverStatus = "Holding.";
+  private script: RoverCmd[] | null = null;
+  private scriptI = 0;
+  private scriptThrottle = 0.55;
+  private scriptNote = "";
+  private cmdMark: { x: number; y: number; yaw: number; wait: number; stuck: number } | null = null;
+  private motion: { who: Who | null; steer: number; throttle: number; pivot: boolean; status: string } = {
+    who: null,
+    steer: 0,
+    throttle: 0,
+    pivot: false,
+    status: "",
+  };
+  private alert = "";
+  private roverProx = "";
+  private lrvProx = "";
+  private proxNoted = "";
+  private roverThrottle = 0;
+  private roverSteer = 0;
+  private heliStatus = "Cold.";
+  private heliDraw = 40;
+
+  armChallenge(id: number, fresh = false) {
+    const task = challengeById(id);
+    if (!task) return `No challenge ${id}. Use 1 to 9.`;
+    if (fresh || this.taskId !== task.id) this.taskHit = new Set();
