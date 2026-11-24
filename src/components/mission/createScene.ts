@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import type { MissionSim, Pose } from "@/sim/sim";
-import { ROCKS, rockSolid } from "@/sim/terrain";
+import { ROCKS } from "@/sim/terrain";
 import { CRATERS, FIELD_HALF, hfieldHeight } from "@/sim/moon";
 import { RELICS } from "@/sim/relics";
 import { LRV_SCALE } from "@/sim/buildXml";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { attachM2020, gltfLoader } from "@/components/mission/roverModel";
 
 const FIX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
@@ -486,10 +487,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 0.92;
   renderer.setClearColor(0x000106, 1);
 
   const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
   const camera = new THREE.PerspectiveCamera(48, 1, 0.08, 1400);
 
   const skyGeo = new THREE.BufferGeometry();
@@ -717,7 +721,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     const mesh = new THREE.Mesh(geo, rockMats[Math.floor(r.tint * rockMats.length) % rockMats.length]);
     mesh.scale.setScalar(radius);
     const h = hfieldHeight(r.x, r.y);
-    mesh.position.set(r.x, h + rockSolid(r).crown - radius * 0.38, -r.y);
+    mesh.position.set(r.x, h + radius * 0.12, -r.y);
     mesh.rotation.set(0, r.yaw, 0);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -835,37 +839,60 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   const cellMap = new THREE.CanvasTexture(cellTex);
   cellMap.colorSpace = THREE.SRGBColorSpace;
   const cellMat = new THREE.MeshStandardMaterial({ map: cellMap, color: 0xffffff, roughness: 0.42, metalness: 0.18, side: THREE.DoubleSide });
-  const spine = new THREE.Group();
-  spine.position.set(0.02, 0, 1.5);
-  const legGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.14, 6);
-  for (const [x, y] of [
-    [-0.32, 0.08],
-    [-0.32, -0.08],
-    [0.32, 0.08],
-    [0.32, -0.08],
-  ] as const) {
-    const leg = new THREE.Mesh(legGeo, alum);
-    leg.rotation.x = Math.PI / 2;
-    leg.position.set(x, y, -0.08);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.045, 0.012), alum);
-    foot.position.set(x, y, -0.15);
-    spine.add(leg, foot);
-  }
-  spine.add(new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.07, 0.03), alum));
-  const makeWing = (sign: number) => {
-    const hinge = new THREE.Group();
-    hinge.position.set(0, sign * 0.045, 0.02);
-    const cells = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.36, 0.012), cellMat);
-    cells.position.set(0, sign * 0.2, 0);
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.02, 0.02), alum);
-    rim.position.set(0, sign * 0.02, 0);
-    hinge.add(cells, rim);
-    spine.add(hinge);
-    return hinge;
+  const cableMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.48, metalness: 0.4 });
+  const makeCable = () => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 1, 6), cableMat);
+    mesh.geometry.translate(0, 0.5, 0);
+    return mesh;
   };
-  const wingL = makeWing(1);
-  const wingR = makeWing(-1);
-  bodies.rover.add(spine);
+  const aimCable = (mesh: THREE.Mesh, ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dy, dz) || 0.04;
+    mesh.position.set(ax, ay, az);
+    mesh.scale.set(1, len, 1);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx / len, dy / len, dz / len));
+  };
+  const rig = new THREE.Group();
+  rig.position.set(-0.22, 0, 1.14);
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.5, 0.03), alum);
+  rail.position.set(0, 0, 0.02);
+  const poleLift = new THREE.Group();
+  rig.add(rail, poleLift);
+  const looms = [makeCable(), makeCable(), makeCable()];
+  looms.forEach((loom) => rig.add(loom));
+  const wings: THREE.Group[] = [];
+  for (const sign of [1, -1] as const) {
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.025), alum);
+    foot.position.set(0, sign * 0.16, 0.03);
+    const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.034, 0.7, 12), alum);
+    socket.rotation.x = Math.PI / 2;
+    socket.position.set(0, sign * 0.16, 0.38);
+    rig.add(foot, socket);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.78, 12), alum);
+    pole.rotation.x = Math.PI / 2;
+    pole.position.set(0, sign * 0.16, 0.46);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.04), alum);
+    cap.position.set(0, sign * 0.16, 0.86);
+    const hinge = new THREE.Group();
+    hinge.position.set(0, sign * 0.16, 0.88);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.012), alum);
+    frame.position.set(0, sign * 0.22, 0);
+    const cells = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.32, 0.008), cellMat);
+    cells.position.set(0, sign * 0.22, 0.011);
+    const pig = makeCable();
+    aimCable(pig, 0, 0, -0.02, 0, sign * 0.08, 0.01);
+    hinge.add(frame, cells, pig);
+    poleLift.add(pole, cap, hinge);
+    wings.push(hinge);
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.32, 0.028), alum);
+  bar.position.set(0, 0, 0.86);
+  poleLift.add(bar);
+  bodies.rover.add(rig);
+  const wingL = wings[0];
+  const wingR = wings[1];
   let deploy = 0;
 
   const roverLamps = {
@@ -903,6 +930,27 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   strobe.add(strobeFoot, strobeMast, strobeLamp, strobeSpot, strobeTarget, strobeLead);
   strobeSpot.target = strobeTarget;
   bodies.rover.add(strobe);
+  const lampWire = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.5, metalness: 0.4 });
+  const lampCable = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) => {
+    const a = new THREE.Vector3(x1, y1, z1);
+    const b = new THREE.Vector3(x2, y2, z2);
+    const delta = b.clone().sub(a);
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, Math.max(0.04, delta.length()), 5), lampWire);
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    return mesh;
+  };
+  for (const [x, y, z] of [
+    [1.38, 0.32, 1.12],
+    [1.38, -0.32, 1.12],
+    [0.1, 0.78, 1.05],
+    [0.1, -0.78, 1.05],
+    [-1.58, 0.26, 1.08],
+    [-1.58, -0.26, 1.08],
+  ] as const) {
+    const deckZ = 0.9;
+    bodies.rover.add(lampCable(x, y, z - 0.04, x, y, deckZ), lampCable(x, y, deckZ, x * 0.25, y * 0.35, deckZ));
+  }
   addGroundScan(bodies.rover, 0.15, 0, 0.68);
   let strobeClock = 0;
 
@@ -974,6 +1022,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   const wheelWorld = new THREE.Vector3();
   const ahead = new THREE.Vector3();
 
+  const planLine = new THREE.Line(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0x7ec8ff }),
+  );
+  planLine.frustumCulled = false;
+  scene.add(planLine);
+
   function resize(w: number, h: number) {
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
@@ -981,6 +1036,20 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   }
 
   function render(sim: MissionSim, dt: number) {
+    const planned = sim.hud.plan;
+    if (planned.length > 1) {
+      const arr = new Float32Array(planned.length * 3);
+      planned.forEach((p, i) => {
+        arr[i * 3] = p.x;
+        arr[i * 3 + 1] = hfieldHeight(p.x, p.y) + 0.35;
+        arr[i * 3 + 2] = -p.y;
+      });
+      planLine.geometry.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+      planLine.geometry.computeBoundingSphere();
+      planLine.visible = true;
+    } else {
+      planLine.visible = false;
+    }
     const dayTarget = sim.input.day ? 1 : 0;
     dayMix += (dayTarget - dayMix) * (1 - Math.exp(-dt * 2.2));
     hemi.intensity = 0.07 + dayMix * 0.12;
@@ -1015,7 +1084,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     bodies.lrv.traverse((obj) => {
       if (obj.name === "ground-scan") obj.rotation.z = sweep;
     });
-    renderer.toneMappingExposure = 0.42 + dayMix * 0.62;
+    renderer.toneMappingExposure = 0.5 + dayMix * 0.38;
     skyMat.opacity = night;
     (stars.material as THREE.PointsMaterial).opacity = night;
     (brightStars.material as THREE.PointsMaterial).opacity = night;
@@ -1032,12 +1101,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     const lrvOpen = sim.hud.lrvCharging ? 1 : 0;
     lrvWings.deploy += (lrvOpen - lrvWings.deploy) * (1 - Math.exp(-dt * 1.6));
     lrvWings.cells.emissiveIntensity = 0.15 + (sim.hud.lrvCharging ? 0.9 : 0.05);
-    lrvWings.left.rotation.x = 0.62 - lrvWings.deploy * 0.5;
-    lrvWings.right.rotation.x = -0.62 + lrvWings.deploy * 0.5;
+    lrvWings.left.rotation.x = (1 - lrvWings.deploy) * 1.45;
+    lrvWings.right.rotation.x = -(1 - lrvWings.deploy) * 1.45;
     const open = sim.hud.roverCharging ? 1 : 0;
-    deploy += (open - deploy) * (1 - Math.exp(-dt * 1.6));
-    wingL.rotation.x = deploy * 0.7;
-    wingR.rotation.x = -deploy * 0.7;
+    deploy += (open - deploy) * (1 - Math.exp(-dt * 0.42));
+    const rise = Math.min(1, deploy / 0.48);
+    const spread = deploy <= 0.4 ? 0 : Math.min(1, (deploy - 0.4) / 0.6);
+    poleLift.position.z = rise * 0.5;
+    const top = 0.86 + poleLift.position.z;
+    aimCable(looms[0], 0, 0.16, 0.08, 0, 0.16, top);
+    aimCable(looms[1], 0, -0.16, 0.08, 0, -0.16, top);
+    aimCable(looms[2], -0.04, 0.16, 0.04, -0.04, -0.16, 0.04);
+    wingL.rotation.x = (1 - spread) * 1.2;
+    wingR.rotation.x = -(1 - spread) * 1.2;
 
     if (sim.speed > 0.012) {
       wheelNames.forEach((name, i) => {
@@ -1535,18 +1611,27 @@ function addWireWheel(parent: THREE.Object3D, radius = 0.32) {
     color: 0xffffff,
     roughness: 0.62,
     metalness: 0.38,
+    side: THREE.DoubleSide,
   });
   const hubMat = new THREE.MeshStandardMaterial({ color: 0xd5d8dc, metalness: 0.62, roughness: 0.38 });
   const half = radius * 0.46;
   const pts: THREE.Vector2[] = [];
-  const n = 18;
+  const n = 20;
+  const outerR = (t: number) => {
+    const crown = Math.sin(Math.PI * t);
+    return radius * (0.78 + 0.18 * Math.pow(crown, 0.55));
+  };
   for (let i = 0; i <= n; i++) {
     const t = i / n;
-    const along = -half + half * 2 * t;
-    const crown = Math.sin(Math.PI * t);
-    const r = radius * (0.78 + 0.18 * Math.pow(crown, 0.55));
-    pts.push(new THREE.Vector2(r, along));
+    pts.push(new THREE.Vector2(outerR(t), -half + half * 2 * t));
   }
+  const wall = radius * 0.11;
+  for (let i = n; i >= 0; i--) {
+    const t = i / n;
+    const crown = Math.sin(Math.PI * t);
+    pts.push(new THREE.Vector2(Math.max(radius * 0.52, outerR(t) - wall * (0.4 + 0.6 * crown)), -half + half * 2 * t));
+  }
+  pts.push(pts[0].clone());
   const tire = new THREE.Mesh(new THREE.LatheGeometry(pts, 48), rubber);
   parent.add(tire);
   const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.16, radius * 0.16, radius * 0.2, 16), hubMat);
@@ -1635,9 +1720,9 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
   const grip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.035, 0.03), dark);
   grip.position.set(0.4, 0.16, 0.95);
   const dishMat = new THREE.MeshStandardMaterial({ color: 0xb87333, roughness: 0.38, metalness: 0.74, side: THREE.DoubleSide });
-  const dishMast = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.5, 8), metal);
+  const dishMast = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.62, 8), metal);
   dishMast.rotation.x = Math.PI / 2;
-  dishMast.position.set(0.78, 0.36, 1.0);
+  dishMast.position.set(0.78, 0.36, 0.98);
   const dish = new THREE.Group();
   dish.position.set(0.78, 0.36, 1.26);
   dish.rotation.y = -0.35;
@@ -1654,8 +1739,8 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
   dish.add(hub);
   for (let i = 0; i < 3; i++) {
     const ang = (i / 3) * Math.PI * 2 + 0.4;
-    const a = new THREE.Vector3(Math.cos(ang) * 0.28, Math.sin(ang) * 0.28, 0.02);
-    const b = new THREE.Vector3(0, 0, 0.22);
+    const a = new THREE.Vector3(Math.cos(ang) * 0.28, Math.sin(ang) * 0.28, 0.32);
+    const b = new THREE.Vector3(0, 0, 0.4);
     const delta = b.clone().sub(a);
     const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, delta.length(), 5), metal);
     strut.position.copy(a).add(b).multiplyScalar(0.5);
@@ -1664,9 +1749,9 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
   }
   const feed = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.04, 0.11, 10), dark);
   feed.rotation.x = Math.PI / 2;
-  feed.position.set(0, 0, 0.2);
+  feed.position.set(0, 0, 0.46);
   const feedCap = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.3, metalness: 0.6 }));
-  feedCap.position.set(0, 0, 0.27);
+  feedCap.position.set(0, 0, 0.53);
   dish.add(feed, feedCap);
   const low = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.7, 6), metal);
   low.rotation.x = Math.PI / 2;
@@ -1694,14 +1779,22 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
   dipole2.position.set(0.2, -0.05, 1.4);
   const solarMount = new THREE.Group();
   solarMount.position.set(-1.12, 0, 1.02);
+  const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.05), metal);
+  const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 8), metal);
+  axle.rotation.z = Math.PI / 2;
+  solarMount.add(knuckle, axle);
   const leftWing = new THREE.Group();
   const rightWing = new THREE.Group();
+  leftWing.position.set(0, 0.06, 0);
+  rightWing.position.set(0, -0.06, 0);
   const wingPanel = (sign: number) => {
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.34, 0.014), cells);
-    panel.position.set(0, sign * 0.2, 0);
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.38, 0.008), metal);
-    rim.position.set(0, sign * 0.2, -0.008);
-    return [panel, rim];
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.36, 0.014), cells);
+    panel.position.set(0, sign * 0.2, 0.008);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.4, 0.01), metal);
+    rim.position.set(0, sign * 0.2, -0.004);
+    const spar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.024, 0.03), metal);
+    spar.position.set(0, sign * 0.012, 0);
+    return [panel, rim, spar];
   };
   leftWing.add(...wingPanel(1));
   rightWing.add(...wingPanel(-1));
@@ -1806,6 +1899,12 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
     strut.rotation.x = Math.PI / 2;
     strut.position.set(x, y, 0.62);
     root.add(arch, strut);
+    const ribMat = new THREE.MeshStandardMaterial({ color: 0x4a3824, roughness: 0.62, metalness: 0.18, side: THREE.DoubleSide });
+    for (const offset of [-0.08, 0, 0.08]) {
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.51, 0.51, 0.007, 28, 1, true, -1.45, 2.9), ribMat);
+      rib.position.set(x, y + offset, 0.34);
+      root.add(rib);
+    }
   }
   const empty = { spots: [] as THREE.SpotLight[], lenses: [] as THREE.MeshStandardMaterial[], cones: [] as THREE.MeshBasicMaterial[], fills: [] as THREE.PointLight[] };
   const lampPack = lamps
@@ -1835,19 +1934,33 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     return mesh;
   };
+  const droop = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) => {
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    const mz = Math.min(z1, z2) - 0.045;
+    return [lead(x1, y1, z1, mx, my, mz), lead(mx, my, mz, x2, y2, z2)];
+  };
   const marker = (y: number, color: number) => {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.4, 6), metal);
+    const x = 1.02;
+    const baseZ = 0.72;
+    const topZ = 1.02;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.014, topZ - baseZ, 8), metal);
     pole.rotation.x = Math.PI / 2;
-    pole.position.set(1.02, y, 0.78);
+    pole.position.set(x, y, (baseZ + topZ) / 2);
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.04), metal);
+    collar.position.set(x, y, baseZ);
+    const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.04, 8), dark);
+    socket.rotation.x = Math.PI / 2;
+    socket.position.set(x, y, topZ - 0.01);
     const bulb = new THREE.Mesh(
       new THREE.SphereGeometry(0.034, 10, 8),
       new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.6, roughness: 0.28 }),
     );
-    bulb.position.set(1.02, y, 0.96);
-    return [pole, bulb, lead(1.02, y, 0.66, 1.02, y, 0.74), lead(0.9, y, 0.66, 1.02, y, 0.66)];
+    bulb.position.set(x, y, topZ + 0.02);
+    return [pole, collar, socket, bulb, lead(x, y, topZ - 0.03, x, y, baseZ), ...droop(x, y, baseZ, 0.55, y * 0.35, 0.7)];
   };
-  const dishFoot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.04), metal);
-  dishFoot.position.set(0.72, 0.28, 0.72);
+  const dishFoot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.03), metal);
+  dishFoot.position.set(0.78, 0.36, 0.665);
   const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.62, 8), metal);
   hinge.position.set(-1.12, 0, 1.02);
   root.add(
@@ -1859,7 +1972,10 @@ function addLrvBody(root: THREE.Object3D, lamps: boolean) {
     lead(0.05, -0.48, 0.7, 0.05, -0.42, 0.64),
     lead(-1.22, 0.22, 0.76, -0.9, 0.22, 0.64),
     lead(-1.22, -0.22, 0.76, -0.9, -0.22, 0.64),
-    lead(0.78, 0.36, 0.74, 0.78, 0.36, 1.12),
+    lead(0.78, 0.36, 0.72, 0.78, 0.48, 0.72),
+    ...droop(0.78, 0.36, 0.74, 0.55, 0.1, 0.7),
+    ...droop(0.32, -0.22, 0.74, -0.55, -0.22, 0.64),
+    ...droop(-0.2, 0.22, 0.74, -0.55, 0.22, 0.64),
     lead(0.4, 0.16, 0.7, 0.55, 0, 0.7),
     lead(-0.2, 0.22, 0.7, -0.55, 0.22, 0.64),
     lead(-0.2, -0.22, 0.7, -0.55, -0.22, 0.64),
