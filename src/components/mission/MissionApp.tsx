@@ -6,7 +6,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { CRATERS } from "@/sim/moon";
-import { Input, installProbe, loadMission, type HudSnapshot, type MissionSim } from "@/sim/sim";
+import { slopeDeg } from "@/sim/plan";
+import { Input, installProbe, loadMission, type HudSnapshot, type MissionSim, type TrialKind, type TrialRecord } from "@/sim/sim";
 import { CHALLENGES, challengeScript } from "@/sim/challenges";
 import { CPP_SCRIPT, SQUARE_SCRIPT, type LabLang } from "@/sim/script";
 import { RELICS } from "@/sim/relics";
@@ -23,6 +24,9 @@ const EMPTY: HudSnapshot = {
   clock: "11:42:00",
   message: "Compiling the surface model.",
   log: [],
+  cmdLog: [],
+  plan: [],
+  trial: { on: false, kind: "", label: "", t: 0, n: 0, seq: 0 },
   running: false,
   charging: false,
   roverCharging: false,
@@ -52,10 +56,16 @@ const EMPTY: HudSnapshot = {
     rockBearing: 0,
     rockSize: 0,
     slip: 0,
+    slips: [0, 0, 0, 0, 0, 0],
     wheelRpm: 0,
     posX: 0,
     posY: 0,
     gradeDeg: 0,
+    pitchDeg: 0,
+    sensePitch: 0,
+    rollDeg: 0,
+    rockerDeg: [0, 0],
+    bogieDeg: [0, 0],
     latG: 0,
     shocks: [0, 0, 0, 0, 0, 0],
     relicName: "—",
@@ -116,6 +126,7 @@ function lessonFor(line: string, lang: LabLang) {
   if (t.includes("vehicle")) return 'vehicle("perseverance") or vehicle("lrv") picks which rover runs the next lines. The camera follows that rover when you press RUN.';
   if (t.includes("drive")) return "drive(meters) rolls that far, then the next line starts. drive(-3) backs up. Stay within 220 m.";
   if (t.includes("turn")) return "turn(degrees) yaws in place. Positive is left. turn(-90) is right.";
+  if (t.includes("route")) return "route(east, north) plans with A* before the rover moves. Slope, rocks, and hardware are the cost. goto still just steers around whatever is in front of it.";
   if (t.includes("goto")) return "goto(east, north) is meters from the pad. goto(\"surveyor3\") drives to that object and stops short of it. Poles score only in order, 1 then 2 then 3.";
   if (t.includes("east") || t.includes("west") || t.includes("north") || t.includes("south")) return "east(m), west(m), north(m), and south(m) drive that many meters. East is +x. North is +y.";
   if (t.includes("speed")) return "speed(0.2 to 1) sets motor push for the moves after it. 1 is full trainer torque.";
@@ -302,6 +313,8 @@ export function MissionApp() {
   const [started, setStarted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(EMPTY);
   const [brief, setBrief] = useState(false);
+  const [testOpen, setTestOpen] = useState(false);
+  const [trials, setTrials] = useState<TrialRecord[]>([]);
   const [codeOpen, setCodeOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [challengeId, setChallengeId] = useState(1);
@@ -309,6 +322,27 @@ export function MissionApp() {
   const [sources, setSources] = useState<Record<LabLang, string>>({ python: SQUARE_SCRIPT, cpp: CPP_SCRIPT });
   const [codeError, setCodeError] = useState("");
   const hudRef = useRef(EMPTY);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("helionx.trials.v1");
+      const parsed = raw ? (JSON.parse(raw) as TrialRecord[]) : [];
+      if (Array.isArray(parsed)) setTrials(parsed.slice(0, 24));
+    } catch {
+      setTrials([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    const rec = simRef.current?.takeTrial();
+    if (!rec) return;
+    setTrials((prev) => {
+      if (prev.some((t) => t.id === rec.id)) return prev;
+      const next = [rec, ...prev].slice(0, 24);
+      localStorage.setItem("helionx.trials.v1", JSON.stringify(next));
+      return next;
+    });
+  }, [hud.trial.seq]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -491,8 +525,21 @@ export function MissionApp() {
           </button>
           <button
             type="button"
+            className={`h-11 border px-3 font-mono text-[11px] ${testOpen ? "border-fg bg-fg text-bg" : "border-line bg-surface/90 text-fg"}`}
+            onClick={() => {
+              setTestOpen((v) => !v);
+              setBrief(false);
+            }}
+          >
+            TEST
+          </button>
+          <button
+            type="button"
             className={`h-11 border px-3 font-mono text-[11px] ${brief ? "border-fg bg-fg text-bg" : "border-line bg-surface/90 text-fg"}`}
-            onClick={() => setBrief((v) => !v)}
+            onClick={() => {
+              setBrief((v) => !v);
+              setTestOpen(false);
+            }}
           >
             BRIEF
           </button>
@@ -511,6 +558,23 @@ export function MissionApp() {
       </aside>
 
       {mapOpen ? <FieldMap hud={h} onClose={() => setMapOpen(false)} /> : null}
+
+      {testOpen ? (
+        <TestBench
+          hud={h}
+          trials={trials}
+          onClose={() => setTestOpen(false)}
+          onStart={(kind) => simRef.current?.beginTrial(kind)}
+          onStop={() => simRef.current?.stopTrial()}
+          onDrop={(id) =>
+            setTrials((prev) => {
+              const next = prev.filter((t) => t.id !== id);
+              localStorage.setItem("helionx.trials.v1", JSON.stringify(next));
+              return next;
+            })
+          }
+        />
+      ) : null}
 
       {brief ? (
         <div className="absolute inset-x-3 bottom-3 z-30 max-h-[62%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-12rem)] lg:w-[320px]">
@@ -727,7 +791,7 @@ function FlightGauge({ hud }: { hud: HudSnapshot }) {
   return (
     <section className="border border-line/80 bg-surface/45 p-3 backdrop-blur-[2px]">
       <div className="flex items-center justify-between">
-        <h2 className="font-mono text-[10px] tracking-[0.16em] text-muted">RIDE CONTROL</h2>
+        <h2 className="font-mono text-[10px] tracking-[0.16em] text-muted">WHEEL HEIGHT</h2>
         <span className="font-mono text-[10px] text-muted">{lrv ? "4 CORNERS" : "6 WHEELS"}</span>
       </div>
       <div className={`mt-2 grid grid-cols-3 gap-1.5`}>
@@ -746,7 +810,7 @@ function FlightGauge({ hud }: { hud: HudSnapshot }) {
               </svg>
               <div className="min-w-0 font-mono text-[10px] leading-tight">
                 <div className="text-fg">{label}</div>
-                <div className="text-muted">{stroke > 0 ? `+${stroke}` : stroke} mm</div>
+                <div className="text-muted">{stroke > 0 ? `+${stroke}` : stroke} mm rel</div>
               </div>
             </div>
           );
@@ -798,12 +862,26 @@ function Dynamics({ hud }: { hud: HudSnapshot }) {
           <dd className="text-right">{d.posY.toFixed(1)} m</dd>
           <dt className="text-muted">Grade</dt>
           <dd className="text-right">{d.gradeDeg.toFixed(1)}°</dd>
+          <dt className="text-muted">Pitch</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.pitchDeg.toFixed(1)}°`}</dd>
+          <dt className="text-muted">Tilt read</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.sensePitch.toFixed(1)}°`}</dd>
+          <dt className="text-muted">Roll</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.rollDeg.toFixed(1)}°`}</dd>
+          <dt className="text-muted">Rocker</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.rockerDeg[0].toFixed(1)}° / ${d.rockerDeg[1].toFixed(1)}°`}</dd>
+          <dt className="text-muted">Bogie</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.bogieDeg[0].toFixed(1)}° / ${d.bogieDeg[1].toFixed(1)}°`}</dd>
           <dt className="text-muted">Odom</dt>
           <dd className="text-right">{craft.distance.toFixed(1)} m</dd>
           <dt className="text-muted">{lrv ? "4×4" : "6×6 rpm"}</dt>
           <dd className="text-right">{lrv ? "tread" : d.wheelRpm.toFixed(0)}</dd>
           <dt className="text-muted">Slip</dt>
           <dd className="text-right">{lrv ? "—" : d.slip.toFixed(2)}</dd>
+          <dt className="text-muted">Slip FL FR ML</dt>
+          <dd className="text-right">{lrv ? "—" : d.slips.slice(0, 3).map((v) => v.toFixed(2)).join(" ")}</dd>
+          <dt className="text-muted">Slip MR RL RR</dt>
+          <dd className="text-right">{lrv ? "—" : d.slips.slice(3).map((v) => v.toFixed(2)).join(" ")}</dd>
           <dt className="text-muted">Nearest rock</dt>
           <dd className="text-right">
             {d.rockRange.toFixed(1)} m / {d.rockBearing.toFixed(0)}°
@@ -830,7 +908,7 @@ function Briefing() {
   return (
     <div className="space-y-3 text-sm leading-relaxed text-muted">
       <p>
-        <span className="text-fg">What this panel is.</span> The methods note. It is here so a number on the screen can be defended, and so nothing is briefed as flight hardware if it is not.
+        <span className="text-fg">What this panel is.</span> The methods note. It is here so a number on the screen can be defended, and so nothing is briefed as flight hardware if it is not. Recorded runs are on TEST, not here.
       </p>
       <p>
         <span className="text-fg">The editor is a teaching lab, not NASA code.</span> Switch it between Python and C++. Both are small subsets that compile to the same drive, turn, and goto moves. They are not CPython, not a C++ compiler, and not flight software. Mars rovers are sequenced in the Rover Sequencing and Visualization Program. RUN follows the rover named by vehicle() and points the camera at it. Pressing L only changes the view. Challenge mode stays off until you press Challenge, pick 1 to 9, and press START. That loads a route and drives the rover through the poles. Points count only while that program is running. Manual driving does not score. Challenges are 1 to 9.
@@ -839,17 +917,164 @@ function Briefing() {
         <span className="text-fg">Vehicle.</span> Mesh and joint origins are the public Perseverance URDF, NASA/JPL-Caltech, nasa-jpl/m2020-urdf-models, release URS307049. That file shipped zero inertias. The chassis mass used here is about 1550 kg, with the center of mass kept low so a slope does not flip it, and 18 kg per wheel. Gravity is 1.62 m/s². All six drive hinges take torque. Corner steer is the URDF steer joints. Slip is 1 − v / (ω r), r = 0.252 m. Letting go of the stick coasts for about a second and then stops. Yaw is killed on purpose, so a released turn does not keep spinning. Trainer speed is faster than a flight traverse, about 0.042 m/s. Slow, Cruise, and Climb are trainer throttle maps. Climb uses the full motor gear.
       </p>
       <p>
-        <span className="text-fg">Ground.</span> Synthesized the way JPL lunasynth stacks crater bowls on a base relief. It is not a LOLA tile and not a landing site. The same height function feeds the mesh and the MuJoCo heightfield. The gravel photograph is a repeating surface texture. The stones are drawn on the surface. They are not collision objects. Only the landed hardware stops the rover.
+        <span className="text-fg">Ground.</span> Synthesized the way JPL lunasynth stacks crater bowls on a base relief. It is not a LOLA tile and not a landing site. The same height function feeds the mesh and the MuJoCo heightfield. The gravel photograph is a repeating surface texture. The stones are solid ellipsoids the size of the mesh, with the field friction. They are not a soil test. Only the landed hardware uses the proximity stop.
       </p>
       <p>
         <span className="text-fg">Lunar rover.</span> NASA does not publish an LRV URDF. This one is an original model, about 320 kg. The wheels are the Apollo mesh tire: a woven metal carcass with a shallow chevron tread molded into the surface, not blades and not a car tire. Fiberglass fenders sit over them. Seats, a hand controller, and a mesh high-gain dish ride on the tube frame. Both front wheels steer the same way. The real Apollo LRV ran on two silver-zinc batteries and had no solar arrays. The small panels on the back are the trainer power system. Charge opens them, and they charge only this vehicle. They start folded and partly discharged. Perseverance's array is 740 W into a 400 Wh pack. The lunar rover's array is 260 W into a 420 Wh pack and its percent climbs faster. There is no waypoint auto mode. Switch with L. A program started on either rover keeps running on that rover. follow() and stop() are mode orders. drive(), turn(), and goto() after vehicle("lrv") wait their turn. That class is still this teaching Python, not Apollo crew procedure. The mast camera stays level so a throttle pitch does not swing the arrays into the view.
       </p>
       <p>
-        <span className="text-fg">Hardware park.</span> The Lunar Module beside the flag is the NASA 3D Resources Apollo Lunar Module model. Surveyor, ALSEP, and the retroreflector are original models of equipment NASA left on the Moon. Surveyor and the lander are contact shapes on the body, the legs, and the footpads, not one box of empty air. The flag pole and a second parked lunar rover are solid too. The driven lunar rover is not a duplicate solid at the same spot. A collision alert starts at 5 m from the hardware and stops the rover at 1 m, then tells you to change direction. Rocks are not in that alert. Steering and driving away still work. They are not at their real coordinates. This field is not Tranquility Base.
+        <span className="text-fg">Hardware park.</span> The Lunar Module beside the flag is the NASA 3D Resources Apollo Lunar Module model. Surveyor, ALSEP, and the retroreflector are original models of equipment NASA left on the Moon. Surveyor and the lander are contact shapes on the body, the legs, and the footpads, not one box of empty air. The flag pole and a second parked lunar rover are solid too. The driven lunar rover is not a duplicate solid at the same spot. The proximity stop holds about 0.25 m off that hardware, for both rovers. Rocks are not in that alert. They are not at their real coordinates. This field is not Tranquility Base.
       </p>
       <p>
-        <span className="text-fg">Numbers to quote.</span> East, north, speed, heading, grade, battery, solar watts, station score, and range to the nearest piece of hardware. The side panel follows whichever vehicle you are riding. Wheel tracks are the darker contact paths in the regolith. Earth stays in the sky, outside the field. A red beacon on Perseverance flashes every 2 seconds. Scroll to zoom the chase camera.
+        <span className="text-fg">Numbers to quote.</span> East, north, speed, heading, pitch, roll, grade, per-wheel slip, rocker and bogie angle, battery, and solar watts. Wheel height is relative, not a shock stroke. Saved runs are on TEST. The side panel follows whichever vehicle you are riding.
       </p>
+    </div>
+  );
+}
+
+function TestBench({
+  hud,
+  trials,
+  onClose,
+  onStart,
+  onStop,
+  onDrop,
+}: {
+  hud: HudSnapshot;
+  trials: TrialRecord[];
+  onClose: () => void;
+  onStart: (kind: TrialKind) => void;
+  onStop: () => void;
+  onDrop: (id: string) => void;
+}) {
+  const [a, setA] = useState(trials[0]?.id ?? "");
+  const [b, setB] = useState(trials[1]?.id ?? "");
+  const [openId, setOpenId] = useState(trials[0]?.id ?? "");
+  const left = trials.find((t) => t.id === a);
+  const right = trials.find((t) => t.id === b);
+  const open = trials.find((t) => t.id === openId) ?? trials[0];
+  const kinds: { id: TrialKind; label: string }[] = [
+    { id: "rock", label: "Rock climb" },
+    { id: "straight", label: "Straight" },
+    { id: "grade", label: "Crater rim" },
+    { id: "pivot", label: "Pivot" },
+    { id: "coast", label: "Coast" },
+    { id: "manual", label: "Record while I drive" },
+  ];
+  const line = (rec: TrialRecord | undefined, key: "pitch" | "roll" | "slip") => {
+    if (!rec || rec.samples.length < 2) return "";
+    const vals = rec.samples.map((s) => (key === "pitch" ? s.pitch : key === "roll" ? s.roll : s.slip));
+    const peak = Math.max(...vals.map((v) => Math.abs(v)), 1);
+    return vals
+      .map((v, i) => {
+        const x = (i / (vals.length - 1)) * 118 + 1;
+        const y = 16 - (v / peak) * 12;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  };
+  const cell = (n: number, unit: string, d = 1) => `${n.toFixed(d)}${unit}`;
+  const delta = (p: number, q: number, unit: string, d = 1) => `${(p - q >= 0 ? "+" : "")}${(p - q).toFixed(d)}${unit}`;
+  return (
+    <div className="absolute inset-x-3 bottom-3 z-30 max-h-[78%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-10rem)] lg:w-[420px]">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="font-mono text-[11px] tracking-[0.16em] text-muted">MODEL TESTS</h2>
+        <button type="button" className="font-mono text-xs text-fg" onClick={onClose}>
+          CLOSE
+        </button>
+      </div>
+      <p className="text-[12px] leading-snug text-muted">
+        Samples are the MuJoCo state at 20 Hz of simulation time. The step is 0.008 s. A repeated scripted run should match. This is not a flight-article test and not lunar soil. Mass, friction, and the springs are trainer choices.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-1.5">
+        {kinds.map((k) => (
+          <button key={k.id} type="button" disabled={hud.trial.on} onClick={() => onStart(k.id)} className="h-9 border border-line bg-bg px-2 text-left font-mono text-[11px] text-fg disabled:opacity-40">
+            {k.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 flex items-center justify-between font-mono text-[11px]">
+        <span className="text-muted">{hud.trial.on ? `${hud.trial.label} · ${hud.trial.t.toFixed(1)} s · ${hud.trial.n} samples` : "Idle"}</span>
+        <button type="button" disabled={!hud.trial.on} onClick={onStop} className="h-8 border border-line px-3 text-fg disabled:opacity-40">
+          Stop
+        </button>
+      </div>
+      {open && open.samples.length > 2 ? (
+        <div className="mt-3">
+          <div className="font-mono text-[10px] text-muted">{open.label} · pitch / roll / slip</div>
+          <svg viewBox="0 0 120 32" className="mt-1 h-10 w-full">
+            <polyline fill="none" stroke="#d7e2ea" strokeWidth="1.2" points={line(open, "pitch")} />
+            <polyline fill="none" stroke="#e2b15a" strokeWidth="1.2" points={line(open, "roll")} />
+            <polyline fill="none" stroke="#7dcea0" strokeWidth="1.2" points={line(open, "slip")} />
+          </svg>
+          <p className="text-[11px] leading-snug text-muted">{open.setup}</p>
+        </div>
+      ) : null}
+      <div className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">SAVED</div>
+      <ul className="mt-1 max-h-36 space-y-1 overflow-y-auto">
+        {trials.length === 0 ? <li className="text-[12px] text-muted">No runs saved yet.</li> : null}
+        {trials.map((t) => (
+          <li key={t.id} className="flex items-center justify-between gap-2 border border-white/10 px-2 py-1 font-mono text-[10px]">
+            <button type="button" className="min-w-0 truncate text-left text-fg" onClick={() => setOpenId(t.id)}>
+              {t.label} · {t.summary.duration.toFixed(1)} s · pitch {t.summary.peakPitch.toFixed(1)}°
+            </button>
+            <button type="button" className="text-muted" onClick={() => onDrop(t.id)}>
+              drop
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
+        <select className="h-8 border border-line bg-bg px-1 text-fg" value={a} onChange={(e) => setA(e.target.value)}>
+          <option value="">Compare A</option>
+          {trials.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label} {t.summary.duration.toFixed(0)}s
+            </option>
+          ))}
+        </select>
+        <select className="h-8 border border-line bg-bg px-1 text-fg" value={b} onChange={(e) => setB(e.target.value)}>
+          <option value="">Compare B</option>
+          {trials.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label} {t.summary.duration.toFixed(0)}s
+            </option>
+          ))}
+        </select>
+      </div>
+      {left && right ? (
+        <table className="mt-2 w-full font-mono text-[10px] text-muted">
+          <thead>
+            <tr className="text-left text-fg">
+              <th className="py-1"></th>
+              <th>A</th>
+              <th>B</th>
+              <th>A−B</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                ["Time", left.summary.duration, right.summary.duration, " s", 1],
+                ["Distance", left.summary.distance, right.summary.distance, " m", 1],
+                ["Mean speed", left.summary.meanSpeed, right.summary.meanSpeed, " m/s", 2],
+                ["Peak pitch", left.summary.peakPitch, right.summary.peakPitch, "°", 1],
+                ["Peak roll", left.summary.peakRoll, right.summary.peakRoll, "°", 1],
+                ["Peak slip", left.summary.peakSlip, right.summary.peakSlip, "", 2],
+                ["Peak rocker", left.summary.peakRocker, right.summary.peakRocker, "°", 1],
+                ["Peak bogie", left.summary.peakBogie, right.summary.peakBogie, "°", 1],
+              ] as [string, number, number, string, number][]
+            ).map(([name, p, q, unit, d]) => (
+              <tr key={name}>
+                <td className="py-0.5">{name}</td>
+                <td>{cell(p, unit, d)}</td>
+                <td>{cell(q, unit, d)}</td>
+                <td>{delta(p, q, unit, d)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
     </div>
   );
 }
@@ -912,6 +1137,17 @@ function FieldMap({ hud, onClose }: { hud: HudSnapshot; onClose: () => void }) {
     const Y = (y: number) => h / 2 - (y - cy) * scale;
     ctx.fillStyle = "#10161c";
     ctx.fillRect(0, 0, w, h);
+    const step = 10;
+    const x0s = Math.floor((cx - span) / step) * step;
+    const y0s = Math.floor((cy - span) / step) * step;
+    for (let x = x0s; x < cx + span; x += step) {
+      for (let y = y0s; y < cy + span; y += step) {
+        const deg = slopeDeg(x, y, step);
+        if (deg < 4) continue;
+        ctx.fillStyle = `rgba(196, 122, 64, ${Math.min(0.42, deg / 36)})`;
+        ctx.fillRect(X(x), Y(y + step), Math.max(2, step * scale), Math.max(2, step * scale));
+      }
+    }
     ctx.strokeStyle = "#24303a";
     ctx.lineWidth = 1;
     const x0 = Math.floor((cx - span) / 20) * 20;
@@ -940,6 +1176,15 @@ function FieldMap({ hud, onClose }: { hud: HudSnapshot; onClose: () => void }) {
     ctx.beginPath();
     hud.trailR.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
     ctx.stroke();
+    if (hud.plan.length > 1) {
+      ctx.strokeStyle = "#7ec8ff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      hud.plan.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.lineWidth = 1;
     for (const c of CRATERS) {
       ctx.strokeStyle = "rgba(190,180,160,0.45)";
@@ -1072,7 +1317,16 @@ function Minimap({ hud, open, onOpen }: { hud: HudSnapshot; open: boolean; onOpe
     ctx.beginPath();
     hud.trailR.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
     ctx.stroke();
-    ctx.lineWidth = 1;
+    if (hud.plan.length > 1) {
+      ctx.strokeStyle = "#7ec8ff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      hud.plan.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1;
+    }
     ctx.strokeStyle = "rgba(180,170,150,0.7)";
     for (const c of CRATERS) {
       ctx.beginPath();

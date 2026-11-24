@@ -2,6 +2,7 @@ import { buildMissionXml } from "@/sim/buildXml";
 import { parseProgram, type LabLang, type RoverCmd, type Who } from "@/sim/script";
 import { hfieldHeight, FIELD_HALF } from "@/sim/moon";
 import { CHALLENGES, challengeById } from "@/sim/challenges";
+import { planRoute } from "@/sim/plan";
 import { RELICS } from "@/sim/relics";
 import { HELI_SURVEY, LANDING_PAD, ROCKS, ROVER_WAYPOINTS, type Xy } from "@/sim/terrain";
 
@@ -13,10 +14,10 @@ const HAZARDS: Hazard[] = (() => {
     if (relic.kind === "lrv" && Math.hypot(relic.x - 20, relic.y + 1) < 4) continue;
     const name = `${relic.mission} ${relic.name}`;
     const r =
-      relic.kind === "surveyor" ? 1.05 : relic.kind === "lm" ? 2.05 : relic.kind === "alsep" ? 0.95 : relic.kind === "lrv" ? 1.9 : 0.45;
-    out.push({ name, x: relic.x, y: relic.y, r, warn: 5, stop: 1 });
+      relic.kind === "surveyor" ? 0.85 : relic.kind === "lm" ? 1.55 : relic.kind === "alsep" ? 0.7 : relic.kind === "lrv" ? 1.25 : 0.35;
+    out.push({ name, x: relic.x, y: relic.y, r, warn: 3, stop: 0.25 });
   }
-  out.push({ name: "flag", x: 6.4, y: -4.2, r: 0.2, warn: 5, stop: 1 });
+  out.push({ name: "flag", x: 6.4, y: -4.2, r: 0.18, warn: 3, stop: 0.25 });
   return out;
 })();
 
@@ -56,15 +57,59 @@ export type Dynamics = {
   rockBearing: number;
   rockSize: number;
   slip: number;
+  slips: number[];
   wheelRpm: number;
   posX: number;
   posY: number;
   gradeDeg: number;
+  pitchDeg: number;
+  sensePitch: number;
+  rollDeg: number;
+  rockerDeg: number[];
+  bogieDeg: number[];
   latG: number;
   shocks: number[];
   relicName: string;
   relicRange: number;
   relicBearing: number;
+};
+
+export type TrialKind = "rock" | "straight" | "grade" | "pivot" | "coast" | "manual";
+
+export type TrialSample = {
+  t: number;
+  x: number;
+  y: number;
+  speed: number;
+  pitch: number;
+  roll: number;
+  grade: number;
+  slip: number;
+  slips: number[];
+  rocker: number[];
+  bogie: number[];
+};
+
+export type TrialSummary = {
+  duration: number;
+  distance: number;
+  peakPitch: number;
+  peakRoll: number;
+  meanSpeed: number;
+  peakSlip: number;
+  peakRocker: number;
+  peakBogie: number;
+};
+
+export type TrialRecord = {
+  id: string;
+  kind: TrialKind;
+  label: string;
+  vehicle: "rover" | "lrv";
+  at: string;
+  setup: string;
+  samples: TrialSample[];
+  summary: TrialSummary;
 };
 
 export type TaskStation = { n: number; x: number; y: number; hit: boolean };
@@ -89,6 +134,9 @@ export type HudSnapshot = {
   clock: string;
   message: string;
   log: string[];
+  cmdLog: string[];
+  plan: Xy[];
+  trial: { on: boolean; kind: string; label: string; t: number; n: number; seq: number };
   rover: CraftTel;
   heli: CraftTel;
   lrv: CraftTel;
@@ -259,6 +307,7 @@ export class MissionSim {
   private lrvSteerJ = [] as { qpos: Float64Array; qvel: Float64Array }[];
   private lrvDriveJ = [] as { qpos: Float64Array; qvel: Float64Array }[];
   private bogieJ = [] as { qpos: Float64Array; qvel: Float64Array }[];
+  private rockerJ = [] as { qpos: Float64Array; qvel: Float64Array }[];
   private lrvDof = 20;
   private roverFree: { qpos: Float64Array; qvel: Float64Array } | null = null;
   private lrvFree: { qpos: Float64Array; qvel: Float64Array } | null = null;
@@ -296,6 +345,32 @@ export class MissionSim {
   private trailAcc = 0;
   private message = "Nominal. Lunar release not armed.";
   private log: string[] = ["MuJoCo 3.16 · g = 1.62 m/s² · M2020 URDF mobility."];
+  private cmdLog: string[] = [];
+  private restClear = 0.02;
+  private planned: Xy[] = [];
+  private planI = 0;
+  private planFor = -1;
+  private wheelSlips = [0, 0, 0, 0, 0, 0];
+  private trial = {
+    on: false,
+    kind: "manual" as TrialKind,
+    phase: "run" as "settle" | "run",
+    t: 0,
+    acc: 0,
+    vehicle: "rover" as "rover" | "lrv",
+    label: "",
+    setup: "",
+    samples: [] as TrialSample[],
+    x0: 0,
+    y0: 0,
+    yaw0: 0,
+    quiet: 0,
+    goalX: 0,
+    goalY: 0,
+  };
+  private pendingTrial: TrialRecord | null = null;
+  private trialSeq = 0;
+  private sensePitch = 0;
   private wpDist = 0;
   private herr = 0;
   private heliThrust = 0;
@@ -326,6 +401,7 @@ export class MissionSim {
     this.lrvSteerJ = ["lrv_str_fl", "lrv_str_fr"].map((n) => this.data.jnt(n));
     this.lrvDriveJ = ["lrv_drv_fl", "lrv_drv_fr", "lrv_drv_rl", "lrv_drv_rr"].map((n) => this.data.jnt(n));
     this.bogieJ = ["bog_l", "bog_r"].map((n) => this.data.jnt(n));
+    this.rockerJ = ["rock_l", "rock_r"].map((n) => this.data.jnt(n));
     const jType = this.mujoco.mjtObj.mjOBJ_JOINT;
     const jointType = typeof jType === "number" ? jType : Number(jType?.value ?? 3);
     const freeId = this.mujoco.mj_name2id(this.model, jointType, "lrv_free");
@@ -364,6 +440,8 @@ export class MissionSim {
     this.data.ctrl.fill(0);
     for (let i = 0; i < 240; i++) this.mujoco.mj_step(this.model, this.data);
     this.capturePoses();
+    const q = this.roverFree?.qpos;
+    if (q && q.length >= 3) this.restClear = q[2] - hfieldHeight(q[0], q[1]);
     const z = this.data.sensordata[21];
     this.heliHoldZ = Math.max(0.4, z);
     this.note("Vehicles on the deck. Autonomy armed.");
@@ -479,6 +557,7 @@ export class MissionSim {
     const axis = this.axis();
     const live = this.input.running || this.input.qa !== null;
     this.updateCharge();
+    this.tickTrial(dt);
     if (live && (Math.abs(axis.steer) > 0.08 || Math.abs(axis.throttle) > 0.08)) {
       const busy = this.motion.who;
       if (this.input.vehicle === "rover" && busy === "rover") {
@@ -522,6 +601,8 @@ export class MissionSim {
     if (this.lrvCoasting) this.easeCoast(ld, this.data.xpos[lrvId * 3], this.data.xpos[lrvId * 3 + 1], lvx, lvy, dt, 0.32, this.lrvDriveJ, this.lrvYaw);
     this.composeAlert();
     this.steps += 1;
+    const att = this.attitude();
+    this.sensePitch += (att.pitch + Math.sin(this.steps * 0.17) * 0.7 - this.sensePitch) * 0.2;
   }
 
   private keepApart() {
@@ -620,9 +701,8 @@ export class MissionSim {
         const d = Math.hypot(wx[w] - g.x, wy[w] - g.y);
         if (d < near) near = d;
       }
-      if (near < g.r + 1.15) {
-        const rate = g.r < 0.55 ? 8 : 1.1;
-        this.rockCrush[i] = Math.min(1, this.rockCrush[i] + dt * rate);
+      if (near < g.r * 0.75 && g.r < 0.22) {
+        this.rockCrush[i] = Math.min(1, this.rockCrush[i] + dt * 0.35);
       }
       const c = this.rockCrush[i];
       if (c <= 0) continue;
@@ -648,8 +728,16 @@ export class MissionSim {
     let throttle = 0;
     let pivot = false;
     let status = "Holding.";
+    const scripted = this.trial.on && this.trial.kind !== "manual";
     const scriptBusy = this.script !== null && this.scriptI < this.script.length;
-    if (!live) {
+    if (scripted) {
+      this.roverCharging = false;
+      const cmd = this.trialDrive();
+      steerCmd = cmd.steer;
+      throttle = cmd.throttle;
+      pivot = cmd.pivot;
+      status = this.trial.phase === "settle" ? `${this.trial.label}. Settling.` : `${this.trial.label}. ${this.trial.t.toFixed(1)} s`;
+    } else if (!live) {
       status = "Pre-release hold.";
     } else if (this.motion.who === "rover") {
       steerCmd = this.motion.steer;
@@ -743,7 +831,13 @@ export class MissionSim {
       xfrc[base + 5] = clamp((yawTarget - yawRate) * 260, -320, 320) * juice;
     }
     let omega = 0;
-    for (const j of this.driveJ) omega += Math.abs(j.qvel[0] ?? 0);
+    const slips = this.driveJ.map((j) => {
+      const w = Math.abs(j.qvel[0] ?? 0);
+      omega += w;
+      const vWheel = w * 0.252;
+      return vWheel > 0.05 ? clamp(1 - this.speed / vWheel, -0.5, 1) : 0;
+    });
+    this.wheelSlips = slips.length === 6 ? slips : [0, 0, 0, 0, 0, 0];
     this.wheelRpm = this.driveJ.length ? ((omega / this.driveJ.length) * 60) / (2 * Math.PI) : 0;
     const vWheel = (omega / Math.max(1, this.driveJ.length)) * 0.252;
     this.slip = vWheel > 0.05 ? clamp(1 - this.speed / vWheel, -0.5, 1) : 0;
@@ -829,7 +923,7 @@ export class MissionSim {
         const dx = px - h.x;
         const dy = py - h.y;
         const dist = Math.hypot(dx, dy);
-        const need = h.r + 2.8;
+        const need = h.r + 1.15;
         if (dist >= need) continue;
         const scale = need / (dist || 1);
         px = h.x + (dist < 0.05 ? need : dx * scale);
@@ -843,7 +937,7 @@ export class MissionSim {
 
   private blockers(px: number, py: number) {
     const out: { x: number; y: number; r: number }[] = [];
-    for (const h of HAZARDS) out.push({ x: h.x, y: h.y, r: h.r + 2.4 });
+    for (const h of HAZARDS) out.push({ x: h.x, y: h.y, r: h.r + 0.8 });
     for (const rock of ROCKS) {
       const pad = Math.max(rock.sx, rock.sy);
       if (pad < 0.28) continue;
@@ -1000,6 +1094,9 @@ export class MissionSim {
     this.cmdMark = null;
     this.motion.who = null;
     this.coding = false;
+    this.planFor = -1;
+    this.planned = [];
+    this.planI = 0;
   }
 
   private advanceScript(dt: number) {
@@ -1016,6 +1113,7 @@ export class MissionSim {
       if (step.op === "speed") this.scriptThrottle = step.value;
       if (step.op === "challenge") this.armChallenge(step.id);
       if (step.op === "lrv") this.orderLrv(step);
+      this.pushCmd(`L${step.line} ${step.op} done`);
       this.scriptI += 1;
       this.cmdMark = null;
     }
@@ -1042,12 +1140,14 @@ export class MissionSim {
       heading = Math.atan2(s[14], s[13]);
       speed = Math.hypot(s[3], s[4]);
     }
+    const label = who === "lrv" ? "lunar rover" : "Perseverance";
     if (!this.cmdMark) {
       this.cmdMark = { x: px, y: py, yaw: heading, wait: cmd.op === "wait" ? cmd.seconds : 0, stuck: 0 };
+      this.pushCmd(`L${cmd.line} ${label} ${this.cmdText(cmd)} start`);
     }
     const mark = this.cmdMark;
-    const label = who === "lrv" ? "lunar rover" : "Perseverance";
     const done = () => {
+      this.pushCmd(`L${cmd.line} ${label} ${status || cmd.op} finished`);
       this.scriptI += 1;
       this.cmdMark = null;
     };
@@ -1084,13 +1184,34 @@ export class MissionSim {
         this.cmdMark = null;
         return;
       }
-    } else if (cmd.op === "goto") {
-      const goal = this.safePoint(cmd.x, cmd.y);
+    } else if (cmd.op === "goto" || cmd.op === "route") {
+      let goal = this.safePoint(cmd.x, cmd.y);
+      if (cmd.op === "route" && this.planFor !== this.scriptI) {
+        const blocks = HAZARDS.map((h) => ({ x: h.x, y: h.y, r: h.r + 2.2 }));
+        const found = planRoute({ x: px, y: py }, { x: cmd.x, y: cmd.y }, blocks);
+        this.planFor = this.scriptI;
+        if ("error" in found) {
+          this.planned = [];
+          this.scriptNote = `L${cmd.line} ${found.error}`;
+          this.note(this.scriptNote);
+          this.pushCmd(`L${cmd.line} route failed`);
+          this.scriptI = list.length;
+          this.cmdMark = null;
+          return;
+        }
+        this.planned = found.path;
+        this.planI = 0;
+        this.pushCmd(`L${cmd.line} route ${found.path.length} points, searched ${found.explored} cells, about ${((found.path.reduce((m, p, i, arr) => (i ? m + Math.hypot(p.x - arr[i - 1].x, p.y - arr[i - 1].y) : 0), 0) / 0.45) * (170 / 3600)).toFixed(2)} Wh at a trainer 170 W`);
+      }
+      if (cmd.op === "route" && this.planned.length) {
+        goal = this.planned[Math.min(this.planI, this.planned.length - 1)];
+      }
+      const end = cmd.op === "route" && this.planned.length ? this.planned[this.planned.length - 1] : goal;
       const dx = goal.x - px;
       const dy = goal.y - py;
-      const dist = Math.hypot(dx, dy);
-      let aim = this.steerAround(px, py, goal.x, goal.y);
-      if (mark.stuck > 2) {
+      const dist = Math.hypot(end.x - px, end.y - py);
+      let aim = cmd.op === "route" ? Math.atan2(dy, dx) : this.steerAround(px, py, goal.x, goal.y);
+      if (cmd.op === "goto" && mark.stuck > 2) {
         const flip = Math.floor(mark.stuck / 3) % 2 === 0 ? 1 : -1;
         aim = wrapPi(aim + flip * 1.05);
       }
@@ -1098,7 +1219,13 @@ export class MissionSim {
       steer = clamp(err / 0.4, -1, 1);
       pivot = Math.abs(err) > 0.85;
       throttle = Math.abs(err) > 1.05 ? 0.22 : this.scriptThrottle;
-      status = `L${cmd.line} ${label} goto ${cmd.x}, ${cmd.y}  ${dist.toFixed(1)} m`;
+      if (cmd.op === "route" && this.planned.length && Math.hypot(goal.x - px, goal.y - py) < 1.8 && this.planI < this.planned.length - 1) {
+        this.planI += 1;
+      }
+      status =
+        cmd.op === "route"
+          ? `L${cmd.line} ${label} route ${Math.min(this.planI + 1, this.planned.length)}/${this.planned.length}  ${dist.toFixed(1)} m`
+          : `L${cmd.line} ${label} goto ${cmd.x}, ${cmd.y}  ${dist.toFixed(1)} m`;
       if (speed < 0.04 && dist > 2.2) mark.stuck += dt;
       else mark.stuck = 0;
       if (dist < 1.7) done();
@@ -1158,8 +1285,8 @@ export class MissionSim {
     const hazards = [...HAZARDS];
     const rid = this.bodyId.rover;
     const lid = this.bodyId.lrv;
-    if (rid) hazards.push({ name: "Perseverance", x: this.data.xpos[rid * 3], y: this.data.xpos[rid * 3 + 1], r: 1.8, warn: 6, stop: 0.7 });
-    if (lid) hazards.push({ name: "lunar rover", x: this.data.xpos[lid * 3], y: this.data.xpos[lid * 3 + 1], r: 2.0, warn: 6, stop: 0.7 });
+    if (rid) hazards.push({ name: "Perseverance", x: this.data.xpos[rid * 3], y: this.data.xpos[rid * 3 + 1], r: 1.05, warn: 3, stop: 0.25 });
+    if (lid) hazards.push({ name: "lunar rover", x: this.data.xpos[lid * 3], y: this.data.xpos[lid * 3 + 1], r: 1.15, warn: 3, stop: 0.25 });
     for (const h of hazards) {
       if (Math.hypot(h.x - x, h.y - y) < 1.3) continue;
       const dx = h.x - x;
@@ -1669,6 +1796,268 @@ export class MissionSim {
     if (this.log.length > 4) this.log.pop();
   }
 
+  private pushCmd(text: string) {
+    if (this.cmdLog[0] === text) return;
+    this.cmdLog.unshift(text);
+    if (this.cmdLog.length > 16) this.cmdLog.pop();
+  }
+
+  private cmdText(cmd: { op: string; meters?: number; deg?: number; x?: number; y?: number; seconds?: number; value?: number; id?: number; dir?: string; method?: string }) {
+    if (cmd.op === "drive" || cmd.op === "cardinal") return `${cmd.op === "cardinal" ? cmd.dir : "drive"} ${cmd.meters} m`;
+    if (cmd.op === "turn") return `turn ${cmd.deg}°`;
+    if (cmd.op === "goto") return `goto ${cmd.x}, ${cmd.y}`;
+    if (cmd.op === "route") return `route ${cmd.x}, ${cmd.y}`;
+    if (cmd.op === "wait") return `wait ${cmd.seconds} s`;
+    if (cmd.op === "speed") return `speed ${cmd.value}`;
+    if (cmd.op === "challenge") return `challenge ${cmd.id}`;
+    if (cmd.op === "lrv") return `lrv ${cmd.method}`;
+    return cmd.op;
+  }
+
+  private hingeDeg(j: { qpos: Float64Array } | undefined) {
+    return ((j?.qpos[0] ?? 0) * 180) / Math.PI;
+  }
+
+  private attitude() {
+    const q = this.roverFree?.qpos;
+    if (!q || q.length < 7) return { pitch: 0, roll: 0 };
+    const w = q[3];
+    const x = q[4];
+    const y = q[5];
+    const z = q[6];
+    const roll = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y));
+    const pitch = Math.asin(clamp(2 * (w * y - z * x), -1, 1));
+    return { pitch: (pitch * 180) / Math.PI, roll: (roll * 180) / Math.PI };
+  }
+
+  beginTrial(kind: TrialKind) {
+    if (this.trial.on) this.finishTrial("replaced");
+    const setups: Record<TrialKind, { label: string; setup: string }> = {
+      rock: {
+        label: "Rock climb",
+        setup: "Perseverance 3.2 m west of the stone at -42 m, -4 m. Clear of the lander and both lunar rovers. Throttle 0.62 after 0.45 s. Stops 2.2 m past the stone, or at 16 s.",
+      },
+      straight: {
+        label: "Straight line",
+        setup: "Perseverance at -58 m, 12 m, heading east. Open ground west of the hardware park. Throttle 0.55. Stops at 8 m or 12 s.",
+      },
+      grade: {
+        label: "Crater rim",
+        setup: "Perseverance at -46 m, -16 m, heading east toward the crater centered at -24 m, -16 m. Throttle 0.7. Stops at 7 m or 14 s, on the rim, not in the hardware park.",
+      },
+      pivot: {
+        label: "Pivot",
+        setup: "Perseverance at -52 m, 22 m. Clear ground. Steer held at 0.85, wheels opposed. Stops at 90° of yaw or 8 s.",
+      },
+      coast: {
+        label: "Coast",
+        setup: "Perseverance at -58 m, 2 m, heading east. Clear ground. Throttle 0.75 for 2.5 s, then zero. Stops when speed stays under 0.06 m/s, or at 14 s.",
+      },
+      manual: {
+        label: "Manual",
+        setup: "No reset. Samples whichever rover you are driving, at 20 Hz of simulation time, until you press Stop or 40 s.",
+      },
+    };
+    const spec = setups[kind];
+    this.trial = {
+      on: true,
+      kind,
+      phase: kind === "manual" ? "run" : "settle",
+      t: 0,
+      acc: 0,
+      vehicle: kind === "manual" && this.input.vehicle === "lrv" ? "lrv" : "rover",
+      label: spec.label,
+      setup: spec.setup,
+      samples: [],
+      x0: 0,
+      y0: 0,
+      yaw0: 0,
+      quiet: 0,
+      goalX: 0,
+      goalY: 0,
+    };
+    if (kind !== "manual") {
+      this.clearScript();
+      this.roverCharging = false;
+      this.input.vehicle = "rover";
+      this.input.roverMode = "MANUAL";
+      this.input.running = true;
+      if (kind === "rock") {
+        const rock = ROCKS.find((r) => Math.hypot(r.x + 42, r.y + 4) < 1.2) ?? ROCKS[0];
+        this.trial.goalX = rock?.x ?? -42;
+        this.trial.goalY = rock?.y ?? -4;
+        this.placeRover((rock?.x ?? -42) - 3.2, rock?.y ?? -4, 0);
+      } else if (kind === "grade") {
+        this.placeRover(-46, -16, 0);
+      } else if (kind === "pivot") {
+        this.placeRover(-52, 22, 0);
+      } else if (kind === "coast") {
+        this.placeRover(-58, 2, 0);
+      } else {
+        this.placeRover(-58, 12, 0);
+      }
+      this.trial.x0 = this.roverFree?.qpos[0] ?? 0;
+      this.trial.y0 = this.roverFree?.qpos[1] ?? 0;
+      this.trial.yaw0 = 0;
+      this.yaw = 0;
+    } else {
+      this.input.running = true;
+    }
+    this.note(`${spec.label} recording.`);
+  }
+
+  stopTrial() {
+    if (!this.trial.on) return;
+    this.finishTrial("stopped");
+  }
+
+  takeTrial() {
+    return this.pendingTrial;
+  }
+
+  private placeRover(x: number, y: number, yaw: number) {
+    const q = this.roverFree?.qpos;
+    if (!q || q.length < 7) return;
+    q[0] = x;
+    q[1] = y;
+    q[2] = hfieldHeight(x, y) + this.restClear;
+    q[3] = Math.cos(yaw / 2);
+    q[4] = 0;
+    q[5] = 0;
+    q[6] = Math.sin(yaw / 2);
+    const v = this.roverFree?.qvel;
+    if (v) for (let i = 0; i < v.length; i++) v[i] = 0;
+    for (let i = 0; i < 6; i++) this.data.qvel[i] = 0;
+    for (const j of this.driveJ) j.qvel[0] = 0;
+  }
+
+  private trialDrive() {
+    if (this.trial.phase === "settle") return { steer: 0, throttle: 0, pivot: false };
+    if (this.trial.kind === "pivot") return { steer: 0.85, throttle: 0, pivot: true };
+    if (this.trial.kind === "coast") return { steer: 0, throttle: this.trial.t < 2.5 ? 0.75 : 0, pivot: false };
+    if (this.trial.kind === "grade") return { steer: 0, throttle: 0.7, pivot: false };
+    if (this.trial.kind === "straight") return { steer: 0, throttle: 0.55, pivot: false };
+    return { steer: 0, throttle: 0.62, pivot: false };
+  }
+
+  private tickTrial(dt: number) {
+    if (!this.trial.on) return;
+    this.trial.t += dt;
+    if (this.trial.phase === "settle") {
+      if (this.trial.t >= 0.45) {
+        this.trial.phase = "run";
+        this.trial.t = 0;
+        this.trial.acc = 0;
+        this.trial.samples = [];
+      }
+      return;
+    }
+    this.trial.acc += dt;
+    if (this.trial.acc >= 0.05 && this.trial.samples.length < 800) {
+      this.trial.acc = 0;
+      this.trial.samples.push(this.sampleTrial());
+    }
+    const last = this.trial.samples[this.trial.samples.length - 1];
+    const who = this.trial.vehicle;
+    const speed = who === "lrv" ? this.lrvSpeed : this.speed;
+    if (this.trial.kind === "coast" && this.trial.t > 2.5 && speed < 0.06) this.trial.quiet += dt;
+    else this.trial.quiet = 0;
+    let done = "";
+    if (this.trial.kind === "manual" && this.trial.t > 40) done = "40 s cap";
+    if (this.trial.kind === "rock" && last && last.x > this.trial.goalX + 2.2) done = "cleared the stone";
+    if (this.trial.kind === "rock" && this.trial.t > 16) done = "16 s cap";
+    if ((this.trial.kind === "straight" || this.trial.kind === "grade") && last) {
+      const dist = Math.hypot(last.x - this.trial.x0, last.y - this.trial.y0);
+      const cap = this.trial.kind === "straight" ? 8 : 7;
+      const timeCap = this.trial.kind === "straight" ? 12 : 14;
+      if (dist >= cap) done = `${cap} m`;
+      if (this.trial.t > timeCap) done = `${timeCap} s cap`;
+    }
+    if (this.trial.kind === "pivot") {
+      if (Math.abs(wrapPi(this.yaw - this.trial.yaw0)) > Math.PI / 2) done = "90° of yaw";
+      if (this.trial.t > 8) done = "8 s cap";
+    }
+    if (this.trial.kind === "coast" && (this.trial.quiet > 0.5 || this.trial.t > 14)) done = this.trial.t > 14 ? "14 s cap" : "stopped";
+    if (done) this.finishTrial(done);
+  }
+
+  private sampleTrial(): TrialSample {
+    const lrv = this.trial.vehicle === "lrv";
+    const id = lrv ? this.bodyId.lrv : this.bodyId.rover;
+    const att = lrv ? this.attitudeOf(this.lrvFree) : this.attitude();
+    const speed = lrv ? this.lrvSpeed : this.speed;
+    const slips = lrv
+      ? this.lrvDriveJ.map((j) => {
+          const vWheel = Math.abs(j.qvel[0] ?? 0) * 0.32;
+          return vWheel > 0.05 ? clamp(1 - speed / vWheel, -0.5, 1) : 0;
+        })
+      : this.wheelSlips.slice();
+    if (this.trial.samples.length === 0 && this.trial.kind === "manual") {
+      this.trial.x0 = this.data.xpos[id * 3] ?? 0;
+      this.trial.y0 = this.data.xpos[id * 3 + 1] ?? 0;
+      this.trial.yaw0 = lrv ? this.lrvYaw : this.yaw;
+    }
+    return {
+      t: this.trial.t,
+      x: this.data.xpos[id * 3] ?? 0,
+      y: this.data.xpos[id * 3 + 1] ?? 0,
+      speed,
+      pitch: att.pitch,
+      roll: att.roll,
+      grade: lrv ? this.lrvGrade : this.gradeDeg,
+      slip: slips.reduce((a, b) => a + b, 0) / Math.max(1, slips.length),
+      slips,
+      rocker: lrv ? [0, 0] : this.rockerJ.map((j) => this.hingeDeg(j)),
+      bogie: lrv ? [0, 0] : this.bogieJ.map((j) => this.hingeDeg(j)),
+    };
+  }
+
+  private attitudeOf(jnt: { qpos: Float64Array } | null) {
+    const q = jnt?.qpos;
+    if (!q || q.length < 7) return { pitch: 0, roll: 0 };
+    const w = q[3];
+    const x = q[4];
+    const y = q[5];
+    const z = q[6];
+    const roll = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y));
+    const pitch = Math.asin(clamp(2 * (w * y - z * x), -1, 1));
+    return { pitch: (pitch * 180) / Math.PI, roll: (roll * 180) / Math.PI };
+  }
+
+  private finishTrial(why: string) {
+    const samples = this.trial.samples;
+    const peak = (pick: (row: TrialSample) => number) => (samples.length ? Math.max(...samples.map((row) => Math.abs(pick(row)))) : 0);
+    let distance = 0;
+    for (let i = 1; i < samples.length; i++) distance += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+    const meanSpeed = samples.length ? samples.reduce((a, row) => a + row.speed, 0) / samples.length : 0;
+    const record: TrialRecord = {
+      id: `${this.trial.kind}-${Date.now()}`,
+      kind: this.trial.kind,
+      label: this.trial.label,
+      vehicle: this.trial.vehicle,
+      at: new Date().toISOString(),
+      setup: `${this.trial.setup} Ended: ${why}.`,
+      samples,
+      summary: {
+        duration: samples.length ? samples[samples.length - 1].t : 0,
+        distance,
+        peakPitch: peak((row) => row.pitch),
+        peakRoll: peak((row) => row.roll),
+        meanSpeed,
+        peakSlip: peak((row) => row.slip),
+        peakRocker: peak((row) => Math.max(Math.abs(row.rocker[0] ?? 0), Math.abs(row.rocker[1] ?? 0))),
+        peakBogie: peak((row) => Math.max(Math.abs(row.bogie[0] ?? 0), Math.abs(row.bogie[1] ?? 0))),
+      },
+    };
+    if (samples.length > 2) {
+      this.pendingTrial = record;
+      this.trialSeq += 1;
+      this.note(`${record.label} saved. ${record.summary.duration.toFixed(1)} s.`);
+    }
+    this.trial.on = false;
+    this.trial.samples = [];
+  }
+
   private shockRead(who: "rover" | "lrv") {
     const names = who === "lrv" ? ["lrv_whl_fl", "lrv_whl_fr", "lrv_whl_rl", "lrv_whl_rr"] : ["wheel_fl", "wheel_fr", "wheel_ml", "wheel_mr", "wheel_rl", "wheel_rr"];
     const body = who === "lrv" ? this.bodyId.lrv : this.bodyId.rover;
@@ -1731,6 +2120,16 @@ export class MissionSim {
       clock: `${pad(hh)}:${pad(mm)}:${pad(ss)}`,
       message: this.message,
       log: this.log.slice(),
+      cmdLog: this.cmdLog.slice(),
+      plan: this.planned.slice(),
+      trial: {
+        on: this.trial.on,
+        kind: this.trial.kind,
+        label: this.trial.on ? this.trial.label : "",
+        t: this.trial.on ? this.trial.t : 0,
+        n: this.trial.samples.length,
+        seq: this.trialSeq,
+      },
       running: this.input.running,
       charging: this.input.vehicle === "lrv" ? this.lrvCharging : this.roverCharging,
       roverCharging: this.roverCharging,
@@ -1800,10 +2199,16 @@ export class MissionSim {
         rockBearing,
         rockSize,
         slip: this.slip,
+        slips: this.wheelSlips.slice(),
         wheelRpm: this.wheelRpm,
         posX: focus.x,
         posY: focus.y,
         gradeDeg: this.input.vehicle === "lrv" ? this.lrvGrade : this.gradeDeg,
+        pitchDeg: this.attitude().pitch,
+        sensePitch: this.sensePitch,
+        rollDeg: this.attitude().roll,
+        rockerDeg: this.rockerJ.map((j) => this.hingeDeg(j)),
+        bogieDeg: this.bogieJ.map((j) => this.hingeDeg(j)),
         latG: ((this.input.vehicle === "lrv" ? this.lrvSpeed : this.speed) * (this.input.vehicle === "lrv" ? (this.data.qvel[this.lrvDof + 5] ?? 0) : (this.data.qvel[5] ?? 0))) / 1.62,
         shocks: this.shockRead(this.input.vehicle === "lrv" ? "lrv" : "rover"),
         relicName,
