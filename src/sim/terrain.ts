@@ -10,10 +10,12 @@ export type Rock = {
 };
 
 export function rockSolid(r: Rock) {
-  const R = Math.max(r.sx, r.sy, r.sz, 0.06);
-  const crown = R * 0.4;
-  const hz = Math.max(0.025, R * 0.13);
-  return { hx: R * 0.85, hy: R * 0.68, hz, crown, yaw: r.yaw };
+  const R = Math.max(r.sx, r.sy, r.sz, 0.08);
+  const hx = R * 0.95;
+  const hy = R * 0.78;
+  const hz = Math.max(0.045, R * 0.26);
+  const crown = hz * 2;
+  return { hx, hy, hz, crown, yaw: r.yaw };
 }
 
 export type Xy = { x: number; y: number };
@@ -142,5 +144,13 @@ export const ROCKS: Rock[] = (() => {
       tint: cobble(),
     });
   }
+  rocks.unshift(
+    { x: -42, y: -4, sx: 0.58, sy: 0.46, sz: 0.5, yaw: 0.4, kind: "sphere", tint: 0.22 },
+    { x: 9.2, y: -0.7, sx: 0.44, sy: 0.36, sz: 0.4, yaw: 0.2, kind: "sphere", tint: 0.4 },
+    { x: 9.6, y: 0.85, sx: 0.4, sy: 0.34, sz: 0.38, yaw: 1.1, kind: "sphere", tint: 0.55 },
+    { x: 13.4, y: 0.15, sx: 0.62, sy: 0.5, sz: 0.48, yaw: 0.6, kind: "sphere", tint: 0.3 },
+    { x: 17.5, y: -0.45, sx: 0.5, sy: 0.4, sz: 0.42, yaw: 0.9, kind: "sphere", tint: 0.7 },
+    { x: 21.2, y: 0.6, sx: 0.48, sy: 0.4, sz: 0.4, yaw: 0.3, kind: "sphere", tint: 0.15 },
+  );
   return rocks;
 })();

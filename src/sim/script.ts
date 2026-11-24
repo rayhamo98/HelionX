@@ -6,6 +6,7 @@ export type RoverCmd =
   | { op: "drive"; meters: number; line: number; who: Who }
   | { op: "turn"; deg: number; line: number; who: Who }
   | { op: "goto"; x: number; y: number; line: number; who: Who }
+  | { op: "route"; x: number; y: number; line: number; who: Who }
   | { op: "cardinal"; dir: "n" | "s" | "e" | "w"; meters: number; line: number; who: Who }
   | { op: "speed"; value: number; line: number }
   | { op: "wait"; seconds: number; line: number; who: Who }
@@ -93,16 +94,16 @@ function pushCall(
     cmds.push({ op: "turn", deg: nums[0], line, who });
     return { who };
   }
-  if (name === "goto") {
+  if (name === "goto" || name === "route") {
     if (str && nums.length === 0) {
       const site = siteById(str);
       if (!site) return { error: `Line ${line}: unknown site "${str}". Try surveyor3, flag, lm, alsep, retro, pad.` };
-      cmds.push({ op: "goto", x: site.x, y: site.y, line, who });
+      cmds.push({ op: name, x: site.x, y: site.y, line, who });
       return { who };
     }
-    if (nums.length !== 2) return { error: `Line ${line}: goto(east, north) or goto("surveyor3")` };
+    if (nums.length !== 2) return { error: `Line ${line}: ${name}(east, north) or ${name}("surveyor3")` };
     if (Math.hypot(nums[0], nums[1]) > 320) return { error: `Line ${line}: that point is off the map` };
-    cmds.push({ op: "goto", x: nums[0], y: nums[1], line, who });
+    cmds.push({ op: name, x: nums[0], y: nums[1], line, who });
     return { who };
   }
   if (name === "north" || name === "south" || name === "east" || name === "west") {
@@ -134,7 +135,7 @@ function pushCall(
     cmds.push({ op: "lrv", method: name, line });
     return { who };
   }
-  return { error: `Line ${line}: unknown call ${name}(). Use drive, turn, goto, north, south, east, west, wait, speed, vehicle, challenge.` };
+  return { error: `Line ${line}: unknown call ${name}(). Use drive, turn, goto, route, north, south, east, west, wait, speed, vehicle, challenge.` };
 }
 
 function parseCall(text: string, line: number): { name: string; nums: number[]; str: string | null } | { error: string } {
@@ -182,11 +183,11 @@ function legacyLine(raw: string, line: number, who: Who, cmds: RoverCmd[]): { wh
     if (deg === null || p.length !== 2) return { error: `Line ${line}: turn(degrees)` };
     return pushCall(cmds, who, "turn", [deg], null, line);
   }
-  if (op === "goto") {
+  if (op === "goto" || op === "route") {
     const x = n(1);
     const y = n(2);
-    if (x === null || y === null || p.length !== 3) return { error: `Line ${line}: goto(x, y)` };
-    return pushCall(cmds, who, "goto", [x, y], null, line);
+    if (x === null || y === null || p.length !== 3) return { error: `Line ${line}: ${op}(x, y)` };
+    return pushCall(cmds, who, op, [x, y], null, line);
   }
   if (op === "speed") {
     const value = n(1);
@@ -216,11 +217,11 @@ function legacyLine(raw: string, line: number, who: Who, cmds: RoverCmd[]): { wh
       if (deg === null) return { error: `Line ${line}: turn(degrees)` };
       return pushCall(cmds, "lrv", "turn", [deg], null, line);
     }
-    if (method === "goto") {
+    if (method === "goto" || method === "route") {
       const x = n(2);
       const y = n(3);
-      if (x === null || y === null) return { error: `Line ${line}: goto(x, y)` };
-      return pushCall(cmds, "lrv", "goto", [x, y], null, line);
+      if (x === null || y === null) return { error: `Line ${line}: ${method}(x, y)` };
+      return pushCall(cmds, "lrv", method, [x, y], null, line);
     }
   }
   return { error: `Line ${line}: write drive(8), turn(90), or a for loop.` };
