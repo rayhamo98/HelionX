@@ -115,6 +115,8 @@ Press **Code**, then pick 1–9, then **START**. Challenge 1 writes the route an
 
 ## Lunar rover
 
+![Lunar rover](docs/lunar-rover.png)
+
 The lunar rover is this project's vehicle. It is not the Apollo LRV, and its mass is not Apollo's 210 kg.
 
 ## License
