@@ -720,6 +720,7 @@ export function MissionApp() {
           <div className="max-h-[92%] w-full max-w-lg overflow-y-auto border border-line bg-surface p-5 md:p-6">
             <p className="font-mono text-[10px] tracking-[0.2em] text-muted">LUNAR DRIVING TRAINER</p>
             <h1 className="mt-2 font-sans text-3xl font-semibold tracking-tight">HelionX</h1>
+            <p className="mt-1 font-mono text-[11px] text-muted">Built by Rimon Hamo</p>
             <p className="mt-3 text-sm leading-relaxed text-muted">
               Drive Perseverance and a lunar rover on one field. The point is to practice rover motion at lunar gravity and
               send short command sequences from the code window.
