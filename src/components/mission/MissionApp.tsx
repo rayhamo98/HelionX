@@ -6,7 +6,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { CRATERS } from "@/sim/moon";
-import { Input, installProbe, loadMission, type HudSnapshot, type MissionSim } from "@/sim/sim";
+import { slopeDeg } from "@/sim/plan";
+import { Input, installProbe, loadMission, type HudSnapshot, type MissionSim, type TrialKind, type TrialRecord } from "@/sim/sim";
 import { CHALLENGES, challengeScript } from "@/sim/challenges";
 import { CPP_SCRIPT, SQUARE_SCRIPT, type LabLang } from "@/sim/script";
 import { RELICS } from "@/sim/relics";
@@ -15,6 +16,7 @@ import { createScene, type SceneHandle } from "@/components/mission/createScene"
 
 const EMPTY: HudSnapshot = {
   day: true,
+  gravity: 1.62,
   vehicle: "rover",
   cam: "rover",
   contactsOn: false,
@@ -23,6 +25,9 @@ const EMPTY: HudSnapshot = {
   clock: "11:42:00",
   message: "Compiling the surface model.",
   log: [],
+  cmdLog: [],
+  plan: [],
+  trial: { on: false, kind: "", label: "", phase: "", t: 0, n: 0, seq: 0, mark: 0, limit: 15 },
   running: false,
   charging: false,
   roverCharging: false,
@@ -52,10 +57,18 @@ const EMPTY: HudSnapshot = {
     rockBearing: 0,
     rockSize: 0,
     slip: 0,
+    slips: [0, 0, 0, 0, 0, 0],
     wheelRpm: 0,
     posX: 0,
     posY: 0,
     gradeDeg: 0,
+    pitchDeg: 0,
+    sensePitch: 0,
+    rollDeg: 0,
+    rockerDeg: [0, 0],
+    bogieDeg: [0, 0],
+    sinkCm: [0, 0, 0, 0, 0, 0],
+    loadN: [0, 0, 0, 0, 0, 0],
     latG: 0,
     shocks: [0, 0, 0, 0, 0, 0],
     relicName: "—",
@@ -116,6 +129,7 @@ function lessonFor(line: string, lang: LabLang) {
   if (t.includes("vehicle")) return 'vehicle("perseverance") or vehicle("lrv") picks which rover runs the next lines. The camera follows that rover when you press RUN.';
   if (t.includes("drive")) return "drive(meters) rolls that far, then the next line starts. drive(-3) backs up. Stay within 220 m.";
   if (t.includes("turn")) return "turn(degrees) yaws in place. Positive is left. turn(-90) is right.";
+  if (t.includes("route")) return "route(east, north) plans with A* before the rover moves. Slope, rocks, and hardware are the cost. goto still just steers around whatever is in front of it.";
   if (t.includes("goto")) return "goto(east, north) is meters from the pad. goto(\"surveyor3\") drives to that object and stops short of it. Poles score only in order, 1 then 2 then 3.";
   if (t.includes("east") || t.includes("west") || t.includes("north") || t.includes("south")) return "east(m), west(m), north(m), and south(m) drive that many meters. East is +x. North is +y.";
   if (t.includes("speed")) return "speed(0.2 to 1) sets motor push for the moves after it. 1 is full trainer torque.";
@@ -302,6 +316,8 @@ export function MissionApp() {
   const [started, setStarted] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(EMPTY);
   const [brief, setBrief] = useState(false);
+  const [testOpen, setTestOpen] = useState(false);
+  const [trials, setTrials] = useState<TrialRecord[]>([]);
   const [codeOpen, setCodeOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [challengeId, setChallengeId] = useState(1);
@@ -309,6 +325,27 @@ export function MissionApp() {
   const [sources, setSources] = useState<Record<LabLang, string>>({ python: SQUARE_SCRIPT, cpp: CPP_SCRIPT });
   const [codeError, setCodeError] = useState("");
   const hudRef = useRef(EMPTY);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("helionx.trials.v1");
+      const parsed = raw ? (JSON.parse(raw) as TrialRecord[]) : [];
+      if (Array.isArray(parsed)) setTrials(parsed.slice(0, 24));
+    } catch {
+      setTrials([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    const rec = simRef.current?.takeTrial();
+    if (!rec) return;
+    setTrials((prev) => {
+      if (prev.some((t) => t.id === rec.id)) return prev;
+      const next = [rec, ...prev].slice(0, 24);
+      localStorage.setItem("helionx.trials.v1", JSON.stringify(next));
+      return next;
+    });
+  }, [hud.trial.seq]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -388,6 +425,10 @@ export function MissionApp() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
+      if (["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+        input.running = true;
+        setStarted(true);
+      }
       input.down(e.code, e.repeat);
     };
     const up = (e: KeyboardEvent) => input.up(e.code);
@@ -442,36 +483,16 @@ export function MissionApp() {
       <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 p-3 md:p-4">
         <div className="flex items-start gap-2">
           <div className="pointer-events-auto border border-line bg-surface/45 px-3 py-2 backdrop-blur-[2px]">
-            <div className="font-mono text-[10px] tracking-[0.18em] text-muted">HELIONX · LUNAR SOUTH · 6×6</div>
+            <div className="font-mono text-[10px] tracking-[0.18em] text-muted">HELIONX · TRAINER · {h.vehicle === "lrv" ? "4×4" : "6×6"}</div>
             <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
               <span className="font-mono text-sm text-fg">{h.sol}</span>
               <span className="font-mono text-sm text-muted">MET {h.clock}</span>
-              <span className="font-mono text-[11px] text-muted">g 1.62</span>
+              <span className="font-mono text-[11px] text-muted">g {h.gravity.toFixed(2)}</span>
               <span className={`font-mono text-[11px] ${h.task.won ? "text-fg" : "text-muted"}`}>
                 {h.task.armed ? `C${h.task.id} ${h.task.score}/${h.task.total}${h.task.won ? " WIN" : ""}` : ""}
               </span>
             </div>
-            <div className="mt-2">
-              <div className="flex justify-between font-mono text-[10px] text-muted">
-                <span className={craft.battery <= 40 ? "text-mars" : "text-fg"}>BAT {Math.round(craft.battery)}%</span>
-                <span>{h.charging ? "CHARGING" : "SOLAR"} {Math.round(craft.solarW)} W</span>
-              </div>
-              <div className="mt-1 h-1.5 w-full bg-black/30">
-                <div
-                  className="h-full"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, craft.battery))}%`,
-                    background: h.charging ? "#7dcea0" : craft.battery <= 40 ? "#d06732" : "#e7e4dc",
-                  }}
-                />
-              </div>
-            </div>
           </div>
-          {h.vehicle === "lrv" ? null : (
-            <div className="pointer-events-none">
-              <FlightGauge hud={h} />
-            </div>
-          )}
         </div>
         <div className="pointer-events-auto flex items-start gap-2">
           <button
@@ -491,8 +512,21 @@ export function MissionApp() {
           </button>
           <button
             type="button"
+            className={`h-11 border px-3 font-mono text-[11px] ${testOpen ? "border-fg bg-fg text-bg" : "border-line bg-surface/90 text-fg"}`}
+            onClick={() => {
+              setTestOpen((v) => !v);
+              setBrief(false);
+            }}
+          >
+            TEST
+          </button>
+          <button
+            type="button"
             className={`h-11 border px-3 font-mono text-[11px] ${brief ? "border-fg bg-fg text-bg" : "border-line bg-surface/90 text-fg"}`}
-            onClick={() => setBrief((v) => !v)}
+            onClick={() => {
+              setBrief((v) => !v);
+              setTestOpen(false);
+            }}
           >
             BRIEF
           </button>
@@ -506,11 +540,28 @@ export function MissionApp() {
         </div>
       ) : null}
 
-      <aside className="pointer-events-auto absolute top-[12rem] bottom-20 left-3 z-10 hidden w-[280px] lg:block">
+      <aside className="pointer-events-auto absolute top-[4.6rem] left-3 z-10 hidden max-h-[calc(100%-9.5rem)] w-[250px] overflow-y-auto lg:block">
         <Dynamics hud={h} />
       </aside>
 
       {mapOpen ? <FieldMap hud={h} onClose={() => setMapOpen(false)} /> : null}
+
+      {testOpen ? (
+        <TestBench
+          hud={h}
+          trials={trials}
+          onClose={() => setTestOpen(false)}
+          onStart={(kind, dir, mu, speed, seconds) => simRef.current?.beginTrial(kind, dir, mu, speed, seconds)}
+          onStop={() => simRef.current?.stopTrial()}
+          onDrop={(id) =>
+            setTrials((prev) => {
+              const next = prev.filter((t) => t.id !== id);
+              localStorage.setItem("helionx.trials.v1", JSON.stringify(next));
+              return next;
+            })
+          }
+        />
+      ) : null}
 
       {brief ? (
         <div className="absolute inset-x-3 bottom-3 z-30 max-h-[62%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-12rem)] lg:w-[320px]">
@@ -520,7 +571,7 @@ export function MissionApp() {
               CLOSE
             </button>
           </div>
-          <Briefing />
+          <Briefing trials={trials} />
         </div>
       ) : null}
 
@@ -601,37 +652,20 @@ export function MissionApp() {
         </div>
       ) : null}
 
-      <footer className="absolute inset-x-0 bottom-0 z-10 p-3 md:p-4">
+      <footer className="absolute inset-x-0 bottom-0 z-10 p-3 md:p-4 lg:pl-[280px]">
         <div className="mb-2 flex items-center justify-between gap-2 border border-line bg-surface/90 px-3 py-2 font-mono text-[11px] lg:hidden">
-          <span>ROVER {h.vehicle === "lrv" ? "LRV" : h.rover.mode}</span>
-          <span>{h.charging ? "CHG" : `${craft.speed.toFixed(2)} m/s`}</span>
-          <span>{Math.round(craft.battery)}%</span>
-          <span>{Math.round(craft.solarW)} W</span>
+          <span>ROVER {h.vehicle === "lrv" ? "LRV" : "PER"}</span>
+          <span>{craft.speed.toFixed(2)} m/s</span>
+          <span>{h.vehicle === "rover" ? `MMRTG ${Math.round(h.dyn.mmrtgW)} W` : `${Math.round(craft.drawW)} W`}</span>
         </div>
         <div className="flex items-end justify-end gap-3">
           <div className="flex min-w-0 flex-1 flex-col items-end gap-2">
             <div className="max-w-full truncate font-mono text-[11px] text-muted">{h.vehicle === "lrv" ? h.lrv.status : h.rover.status}</div>
             <div className="flex flex-wrap justify-end gap-2">
-              <Seg
-                on={h.charging}
-                label={h.charging ? "Charging" : "Charge"}
-                onClick={() => tap("KeyG")}
-              />
               <Seg on={h.pace === "slow"} label="Slow" onClick={() => { input.pace = "slow"; }} />
               <Seg on={h.pace === "cruise"} label="Cruise" onClick={() => { input.pace = "cruise"; }} />
               <Seg on={h.pace === "climb"} label="Climb" onClick={() => { input.pace = "climb"; }} />
-              <Seg
-                on={h.vehicle === "lrv"}
-                label={h.vehicle === "lrv" ? "Lunar rover" : "Perseverance"}
-                onClick={() => tap("KeyL")}
-              />
-              <Seg
-                on={h.vehicle === "lrv" ? h.lrv.mode === "AUTO" : h.rover.mode === "CODE"}
-                label={
-                  h.vehicle === "lrv" ? (h.lrv.mode === "AUTO" ? "Follow" : "Hold") : h.rover.mode === "CODE" ? "Code" : "Manual"
-                }
-                onClick={() => tap("Space")}
-              />
+              <Seg on={h.vehicle === "lrv"} label={h.vehicle === "lrv" ? "Lunar rover" : "Perseverance"} onClick={() => tap("KeyL")} />
               <Seg
                 on={h.lamps.front}
                 label="Front"
@@ -663,9 +697,6 @@ export function MissionApp() {
                 onClick={() => setCodeOpen(true)}
               />
               <Seg on={false} label={h.cam === "mast" ? "Mast" : h.cam === "orbit" ? "Orbit" : "Chase"} onClick={() => tap("KeyC")} />
-              <IconBtn label="Contacts" onClick={() => tap("KeyK")}>
-                <span className="font-mono text-[10px]">{h.contactsOn ? "HIT" : "COL"}</span>
-              </IconBtn>
               <IconBtn
                 label="Sound"
                 onClick={() => {
@@ -725,34 +756,20 @@ function FlightGauge({ hud }: { hud: HudSnapshot }) {
   const lrv = hud.vehicle === "lrv";
   const labels = lrv ? ["FL", "FR", "RL", "RR"] : ["FL", "FR", "ML", "MR", "RL", "RR"];
   return (
-    <section className="border border-line/80 bg-surface/45 p-3 backdrop-blur-[2px]">
-      <div className="flex items-center justify-between">
-        <h2 className="font-mono text-[10px] tracking-[0.16em] text-muted">RIDE CONTROL</h2>
-        <span className="font-mono text-[10px] text-muted">{lrv ? "4 CORNERS" : "6 WHEELS"}</span>
-      </div>
-      <div className={`mt-2 grid grid-cols-3 gap-1.5`}>
+    <div className="mt-2 border-t border-white/10 pt-2">
+      <div className="font-mono text-[10px] tracking-[0.14em] text-muted">WHEELS, CM</div>
+      <div className="mt-1 grid grid-cols-3 gap-x-2 gap-y-0.5 font-mono text-[10px]">
         {labels.map((label, i) => {
-          const shock = d.shocks[i] ?? 0;
-          const stroke = Math.round(shock * 42);
-          const tire = 18 - Math.max(0, -shock) * 4;
+          const sink = d.sinkCm[i] ?? 0;
           return (
-            <div key={label} className="flex items-center gap-2 border border-white/10 bg-black/15 px-2 py-1.5">
-              <svg viewBox="0 0 36 44" className="h-11 w-8 shrink-0" aria-hidden>
-                <rect x="14" y="2" width="8" height="20" rx="1" fill="none" stroke="#8ea0ae" />
-                <rect x="16" y={6 + shock * 6} width="4" height="10" fill="#d7e2ea" />
-                <line x1="18" y1="22" x2="18" y2="28" stroke="#8ea0ae" />
-                <rect x="6" y={28} width="24" height={tire} rx="4" fill="#1b1f24" stroke={Math.abs(shock) > 0.35 ? "#e2b15a" : "#9fb0be"} />
-                <line x1="10" y1={28 + tire / 2} x2="26" y2={28 + tire / 2} stroke="#3a4450" />
-              </svg>
-              <div className="min-w-0 font-mono text-[10px] leading-tight">
-                <div className="text-fg">{label}</div>
-                <div className="text-muted">{stroke > 0 ? `+${stroke}` : stroke} mm</div>
-              </div>
+            <div key={label} className="flex justify-between text-muted">
+              <span>{label}</span>
+              <span className="text-fg">{sink.toFixed(1)}</span>
             </div>
           );
         })}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -762,52 +779,33 @@ function Dynamics({ hud }: { hud: HudSnapshot }) {
   const craft = lrv ? hud.lrv : hud.rover;
   return (
     <div className="flex h-full flex-col gap-2">
-      <section className="flex min-h-0 flex-1 flex-col border border-line/80 bg-surface/45 p-3 backdrop-blur-[2px]">
+      <section className="border border-line/80 bg-surface/80 p-3 backdrop-blur-[2px]">
         <div className="flex items-center justify-between">
-          <h2 className="font-sans text-sm font-semibold">{lrv ? "Lunar rover" : "Perseverance class"}</h2>
-          <span className="font-mono text-[11px] text-muted">{craft.mode}</span>
+          <h2 className="font-sans text-sm font-semibold">{lrv ? "Lunar rover" : "Perseverance"}</h2>
+          <span className="font-mono text-[11px] text-muted">{craft.speed.toFixed(2)} m/s</span>
         </div>
-        <dl className="mt-2 grid flex-1 grid-cols-2 content-between gap-x-3 font-mono text-[11px]">
-          <dt className="text-muted">Trainer speed</dt>
-          <dd className="text-right">{craft.speed.toFixed(2)} m/s</dd>
-          <dt className="text-muted">Flight cap</dt>
-          <dd className="text-right text-muted">{lrv ? "0.05 m/s" : "0.042 m/s"}</dd>
-          <dt className="text-muted">Heading</dt>
-          <dd className="text-right">{craft.heading.toFixed(0)}°</dd>
-          <dt className="text-muted">Steer</dt>
-          <dd className="text-right">{lrv ? "—" : `${d.steerDeg.toFixed(1)}°`}</dd>
-          <dt className="text-muted">Pace</dt>
-          <dd className="text-right">{hud.pace}</dd>
-          <dt className="text-muted">Perseverance pack</dt>
-          <dd className="text-right">
-            {hud.rover.battery.toFixed(0)}%{hud.roverCharging ? " sun" : ""}
-          </dd>
-          <dt className="text-muted">Lunar rover pack</dt>
-          <dd className="text-right">
-            {hud.lrv.battery.toFixed(0)}%{hud.lrvCharging ? " sun" : ""}
-          </dd>
-          <dt className="text-muted">Solar</dt>
-          <dd className="text-right">{hud.charging ? craft.solarW.toFixed(0) : 0} W</dd>
-          <dt className="text-muted">Load</dt>
-          <dd className="text-right">{craft.drawW.toFixed(0)} W</dd>
-          <dt className="text-muted">Battery</dt>
-          <dd className="text-right">{craft.battery.toFixed(0)}%</dd>
-          <dt className="text-muted">East</dt>
-          <dd className="text-right">{d.posX.toFixed(1)} m</dd>
-          <dt className="text-muted">North</dt>
-          <dd className="text-right">{d.posY.toFixed(1)} m</dd>
-          <dt className="text-muted">Grade</dt>
-          <dd className="text-right">{d.gradeDeg.toFixed(1)}°</dd>
-          <dt className="text-muted">Odom</dt>
-          <dd className="text-right">{craft.distance.toFixed(1)} m</dd>
-          <dt className="text-muted">{lrv ? "4×4" : "6×6 rpm"}</dt>
-          <dd className="text-right">{lrv ? "tread" : d.wheelRpm.toFixed(0)}</dd>
+        <FlightGauge hud={hud} />
+        <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11px]">
+          <dt className="text-muted">Rocker L / R</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.rockerDeg[0].toFixed(1)}° / ${d.rockerDeg[1].toFixed(1)}°`}</dd>
+          <dt className="text-muted">Bogie L / R</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.bogieDeg[0].toFixed(1)}° / ${d.bogieDeg[1].toFixed(1)}°`}</dd>
+          <dt className="text-muted">Diff sum</dt>
+          <dd className="text-right">{lrv ? "—" : `${(d.rockerDeg[0] + d.rockerDeg[1]).toFixed(2)}°`}</dd>
+          <dt className="text-muted">Pitch</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.pitchDeg.toFixed(1)}°`}</dd>
+          <dt className="text-muted">Roll</dt>
+          <dd className="text-right">{lrv ? "—" : `${d.rollDeg.toFixed(1)}°`}</dd>
           <dt className="text-muted">Slip</dt>
           <dd className="text-right">{lrv ? "—" : d.slip.toFixed(2)}</dd>
-          <dt className="text-muted">Nearest rock</dt>
-          <dd className="text-right">
-            {d.rockRange.toFixed(1)} m / {d.rockBearing.toFixed(0)}°
-          </dd>
+          <dt className="text-muted">Grade</dt>
+          <dd className="text-right">{d.gradeDeg.toFixed(1)}°</dd>
+          <dt className="text-muted">Heading</dt>
+          <dd className="text-right">{craft.heading.toFixed(0)}°</dd>
+          <dt className="text-muted">Source</dt>
+          <dd className="text-right">{lrv ? "LRV pack" : "MMRTG 110 W"}</dd>
+          <dt className="text-muted">Load</dt>
+          <dd className="text-right">{craft.drawW.toFixed(0)} W</dd>
         </dl>
         <p className="mt-2 text-[11px] leading-snug text-muted">{craft.status}</p>
       </section>
@@ -826,30 +824,368 @@ function Dynamics({ hud }: { hud: HudSnapshot }) {
   );
 }
 
-function Briefing() {
+function Briefing({ trials }: { trials: TrialRecord[] }) {
   return (
     <div className="space-y-3 text-sm leading-relaxed text-muted">
       <p>
-        <span className="text-fg">What this panel is.</span> The methods note. It is here so a number on the screen can be defended, and so nothing is briefed as flight hardware if it is not.
+        <span className="text-fg">What this panel is.</span> The methods note. It is here so a number on the screen can be defended, and so nothing is briefed as flight hardware if it is not. Recorded runs are on TEST, not here.
       </p>
       <p>
-        <span className="text-fg">The editor is a teaching lab, not NASA code.</span> Switch it between Python and C++. Both are small subsets that compile to the same drive, turn, and goto moves. They are not CPython, not a C++ compiler, and not flight software. Mars rovers are sequenced in the Rover Sequencing and Visualization Program. RUN follows the rover named by vehicle() and points the camera at it. Pressing L only changes the view. Challenge mode stays off until you press Challenge, pick 1 to 9, and press START. That loads a route and drives the rover through the poles. Points count only while that program is running. Manual driving does not score. Challenges are 1 to 9.
+        <span className="text-fg">The editor is a teaching lab, not NASA code.</span> Switch it between Python and C++. Both are small subsets that compile to the same drive, turn, and goto moves. They are not CPython, not a C++ compiler, and not flight software. Mars rovers are sequenced in the Rover Sequencing and Visualization Program. RUN follows the rover named by vehicle() and points the camera at it. Pressing L only changes the view. Challenge stays off until you press Challenge, pick 1 to 9, and press START. Challenge 1 writes the route and drives it. Challenges 2 to 9 only list the pole coordinates. You write the goto lines, then press RUN. A pole scores only in order, 1 then 2 then 3, and only while that program is running. Manual driving does not score.
       </p>
       <p>
-        <span className="text-fg">Vehicle.</span> Mesh and joint origins are the public Perseverance URDF, NASA/JPL-Caltech, nasa-jpl/m2020-urdf-models, release URS307049. That file shipped zero inertias. The chassis mass used here is about 1550 kg, with the center of mass kept low so a slope does not flip it, and 18 kg per wheel. Gravity is 1.62 m/s². All six drive hinges take torque. Corner steer is the URDF steer joints. Slip is 1 − v / (ω r), r = 0.252 m. Letting go of the stick coasts for about a second and then stops. Yaw is killed on purpose, so a released turn does not keep spinning. Trainer speed is faster than a flight traverse, about 0.042 m/s. Slow, Cruise, and Climb are trainer throttle maps. Climb uses the full motor gear.
+        <span className="text-fg">Vehicle.</span> Mesh and joint origins are the public Perseverance URDF, NASA/JPL-Caltech, nasa-jpl/m2020-urdf-models, release URS307049. That file shipped zero inertias. Total mass is the published 1,025 kg. The split is assumed: chassis 955 kg, 6 kg a wheel, and the rocker, bogie, and steer links making up the rest. The inertias are the old trainer tensor scaled so the total matches. The scene gravity is lunar, 1.62 m/s². A Perseverance test switches the world to 3.71 m/s² for that run only, on this same terrain, so it is not a Mars prediction. Rocker and bogie are the joint angles from the solver. Diff sum is the two rocker angles added, and it stays near zero while the tie holds. Wheel sink is the center against the ground height. Wheel load is the contact normal. Neither is a typed-in soil number. Slip is 1 − v / (ω r). A test holds the body near the speed you pick and records what the suspension and the ground do. Manual drive is separate. Slow is 0.20 m/s, Cruise is 0.60 m/s, Climb is 1.00 m/s.
       </p>
       <p>
-        <span className="text-fg">Ground.</span> Synthesized the way JPL lunasynth stacks crater bowls on a base relief. It is not a LOLA tile and not a landing site. The same height function feeds the mesh and the MuJoCo heightfield. The gravel photograph is a repeating surface texture. The stones are drawn on the surface. They are not collision objects. Only the landed hardware stops the rover.
+        <span className="text-fg">Ground.</span> Synthesized the way JPL lunasynth stacks crater bowls on a base relief. It is not a LOLA tile and not a landing site. The same height function feeds the mesh and the MuJoCo heightfield. The gravel photograph is a repeating surface texture. The stones are solid ellipsoids the size of the mesh. Slide friction is 0.95, or 0.50 on a test. Rolling friction is 0.02 m. Manual drive tops out at 0.20, 0.60, or 1.00 m/s depending on Slow, Cruise, or Climb. A tire leaves a dark pressed line on the surface, behind the wheel. It does not rise up through the tire. Night turns the sun and the fill lights off. The lamps are what you see. {frictionNote(trials)} One slide coefficient is not a soil model. Perseverance holds 1.5 m off the landed hardware and the other rover. Rocks do not stop it. On a challenge the route is checked again about every 1.6 s and the drive slows near that hardware. If it is already too close, it backs up, turns, and plans again.
       </p>
       <p>
-        <span className="text-fg">Lunar rover.</span> NASA does not publish an LRV URDF. This one is an original model, about 320 kg. The wheels are the Apollo mesh tire: a woven metal carcass with a shallow chevron tread molded into the surface, not blades and not a car tire. Fiberglass fenders sit over them. Seats, a hand controller, and a mesh high-gain dish ride on the tube frame. Both front wheels steer the same way. The real Apollo LRV ran on two silver-zinc batteries and had no solar arrays. The small panels on the back are the trainer power system. Charge opens them, and they charge only this vehicle. They start folded and partly discharged. Perseverance's array is 740 W into a 400 Wh pack. The lunar rover's array is 260 W into a 420 Wh pack and its percent climbs faster. There is no waypoint auto mode. Switch with L. A program started on either rover keeps running on that rover. follow() and stop() are mode orders. drive(), turn(), and goto() after vehicle("lrv") wait their turn. That class is still this teaching Python, not Apollo crew procedure. The mast camera stays level so a throttle pitch does not swing the arrays into the view.
+        <span className="text-fg">Lunar rover.</span> NASA does not publish an LRV URDF. This one is an original model. The chassis is an assumed 320 kg, not the Apollo empty mass of about 210 kg. The wheels are the Apollo mesh tire: a woven metal carcass with a shallow chevron tread molded into the surface, not blades and not a car tire. Fiberglass fenders sit over them. Seats, a hand controller, and a mesh high-gain dish ride on the tube frame. Both front wheels steer the same way. The real Apollo LRV ran on two silver-zinc batteries, used about 35 to 56 Wh/km, and had no solar arrays. The small panels on the back stay folded. They do not charge the pack. This rover runs on its battery. Perseverance has no arrays. Its source is a constant 110 W MMRTG into an assumed 400 Wh pack. There is no waypoint auto mode. Switch with L. A program started on either rover keeps running on that rover. follow() and stop() are mode orders. drive(), turn(), and goto() after vehicle("lrv") wait their turn. That class is still this teaching Python, not Apollo crew procedure. The mast camera stays level.
       </p>
       <p>
-        <span className="text-fg">Hardware park.</span> The Lunar Module beside the flag is the NASA 3D Resources Apollo Lunar Module model. Surveyor, ALSEP, and the retroreflector are original models of equipment NASA left on the Moon. Surveyor and the lander are contact shapes on the body, the legs, and the footpads, not one box of empty air. The flag pole and a second parked lunar rover are solid too. The driven lunar rover is not a duplicate solid at the same spot. A collision alert starts at 5 m from the hardware and stops the rover at 1 m, then tells you to change direction. Rocks are not in that alert. Steering and driving away still work. They are not at their real coordinates. This field is not Tranquility Base.
+        <span className="text-fg">Hardware park.</span> The Lunar Module beside the flag is the NASA 3D Resources Apollo Lunar Module model. Surveyor, ALSEP, and the retroreflector are original models of equipment NASA left on the Moon. Surveyor and the lander are contact shapes on the body, the legs, and the footpads, not one box of empty air. The flag pole and a second parked lunar rover are solid too. The driven lunar rover is not a duplicate solid at the same spot. The proximity stop holds Perseverance about 1.5 m off that hardware. Rocks do not stop it. That hold is Perseverance only. They are not at their real coordinates. This field is not Tranquility Base.
       </p>
       <p>
-        <span className="text-fg">Numbers to quote.</span> East, north, speed, heading, grade, battery, solar watts, station score, and range to the nearest piece of hardware. The side panel follows whichever vehicle you are riding. Wheel tracks are the darker contact paths in the regolith. Earth stays in the sky, outside the field. A red beacon on Perseverance flashes every 2 seconds. Scroll to zoom the chase camera.
+        <span className="text-fg">Numbers to quote.</span> East, north, speed, heading, pitch, roll, grade, per-wheel slip, rocker and bogie angle, and the test-page watt-hours. Do not quote a solar wattage for Perseverance. The header says MMRTG. Wheel height is relative, not a shock stroke. Saved runs are on TEST. The side panel follows whichever vehicle you are riding.
       </p>
+    </div>
+  );
+}
+
+function tracesFor(rec: TrialRecord) {
+  const s = rec.samples;
+  const y0 = s[0]?.y ?? 0;
+  const speed = s.map((p) => p.speed);
+  const slip = s.map((p) => p.slip);
+  if (rec.kind === "straight") {
+    return [
+      { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
+      { name: "Cross-track", color: "#e2b15a", unit: "m", values: s.map((p) => p.y - y0) },
+      { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+    ];
+  }
+  if (rec.kind === "grade") {
+    return [
+      { name: "Grade", color: "#e2b15a", unit: "°", values: s.map((p) => p.grade) },
+      { name: "Pitch", color: "#d7e2ea", unit: "°", values: s.map((p) => p.pitch) },
+      { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
+    ];
+  }
+  if (rec.kind === "pivot") {
+    return [
+      { name: "Yaw", color: "#d7e2ea", unit: "°", values: s.map((p) => p.yaw ?? 0) },
+      { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
+      { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+    ];
+  }
+  if (rec.kind === "coast") {
+    return [
+      { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
+      { name: "Throttle", color: "#e07a5f", unit: "", values: s.map((p) => p.cmd ?? 0) },
+      { name: "Pack", color: "#e2b15a", unit: "W", values: s.map((p) => p.drawW) },
+    ];
+  }
+  return [
+    { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
+    { name: "Pitch", color: "#d7e2ea", unit: "°", values: s.map((p) => p.pitch) },
+    { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+  ];
+}
+
+function tracePoints(values: number[]) {
+  if (values.length < 2) return "";
+  const peak = Math.max(...values.map((v) => Math.abs(v)), 1e-6);
+  return values
+    .map((v, i) => {
+      const x = 8 + (i / (values.length - 1)) * 104;
+      const y = 28 - (v / peak) * 22;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+function trialStory(rec: TrialRecord) {
+  const s = rec.samples;
+  const y0 = s[0]?.y ?? 0;
+  const x0 = s[0]?.x ?? 0;
+  const cross = Math.max(...s.map((p) => Math.abs(p.y - y0)), 0);
+  const peakGrade = Math.max(...s.map((p) => Math.abs(p.grade)), 0);
+  const yaw = Math.abs(s[s.length - 1]?.yaw ?? 0);
+  const moved = Math.hypot((s[s.length - 1]?.x ?? x0) - x0, (s[s.length - 1]?.y ?? y0) - y0);
+  let powered = 0;
+  let coast = 0;
+  for (let i = 1; i < s.length; i++) {
+    const step = Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
+    if (Math.abs(s[i].cmd ?? 0) > 0.05) powered += step;
+    else coast += step;
+  }
+  if (rec.kind === "straight") return `Heading hold on open ground. Cross-track is how far it drifted off the east line. That peaked at ${cross.toFixed(2)} m. Mean speed ${rec.summary.meanSpeed.toFixed(2)} m/s. Slip is wheel spin beyond ground speed.`;
+  if (rec.kind === "grade") return `Starts on the crater floor and drives out over the east rim. Peak grade ${peakGrade.toFixed(1)}°. Peak pitch ${rec.summary.peakPitch.toFixed(1)}°. Pitch should rise with the grade, then ease once it is past the rim. Reverse starts just outside and drives back down the same wall.`;
+  if (rec.kind === "pivot") return `Turn in place, wheels opposed, no drive command. Yaw changed ${yaw.toFixed(0)}°. The center moved ${moved.toFixed(2)} m. A clean pivot stays near one point. A long move means it drove an arc.`;
+  if (rec.kind === "coast") return `Wheels commanded at the flight rate for 12 s, then the motor command is zero. No brake is added. Powered distance ${powered.toFixed(1)} m. Distance after the cut ${coast.toFixed(1)} m.`;
+  return `Peak pitch ${rec.summary.peakPitch.toFixed(1)}°. Peak slip ${rec.summary.peakSlip.toFixed(2)}. Mean speed ${rec.summary.meanSpeed.toFixed(2)} m/s.`;
+}
+
+function TrialReadout({ rec }: { rec: TrialRecord }) {
+  const traces = tracesFor(rec);
+  return (
+    <div className="mt-3">
+      <svg viewBox="0 0 120 36" className="h-24 w-full border border-white/10 bg-bg">
+        <line x1="8" y1="28" x2="112" y2="28" stroke="#3a4650" strokeWidth="0.4" />
+        {traces.map((t) => (
+          <polyline key={t.name} fill="none" stroke={t.color} strokeWidth="1.15" points={tracePoints(t.values)} />
+        ))}
+      </svg>
+      <p className="mt-1 text-[10px] text-muted">Time runs left to right. The gray line is zero. Each trace is scaled to its own peak, so a degree line is not flattened by a watt line.</p>
+      <ul className="mt-1 space-y-0.5">
+        {traces.map((t) => {
+          const peak = Math.max(...t.values.map((v) => Math.abs(v)), 0);
+          return (
+            <li key={t.name} className="flex items-center gap-2 font-mono text-[10px] text-muted">
+              <span className="inline-block h-1.5 w-4" style={{ background: t.color }} />
+              <span className="text-fg">{t.name}</span>
+              <span>
+                peak {peak.toFixed(2)}
+                {t.unit ? ` ${t.unit}` : ""}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-2 text-[11px] leading-snug text-fg">{trialStory(rec)}</p>
+      <p className="mt-1 text-[11px] leading-snug text-muted">{rec.setup}</p>
+      <p className="mt-1 font-mono text-[10px] text-fg">
+        Pack {(rec.summary.meanDraw ?? 0).toFixed(0)} W mean, {(rec.summary.peakDraw ?? 0).toFixed(0)} W peak. Wheels {(rec.summary.meanWheelW ?? 0).toFixed(0)} W mean. {(rec.summary.energyWh ?? 0).toFixed(3)} Wh. {(rec.summary.whPerKm ?? 0).toFixed(0)} Wh/km. Battery {(rec.summary.battStart ?? 0).toFixed(1)}% to {(rec.summary.battEnd ?? 0).toFixed(1)}%.
+      </p>
+    </div>
+  );
+}
+
+function frictionNote(trials: TrialRecord[]) {
+  const forward = trials.filter((t) => t.kind === "straight" && t.dir !== -1 && typeof t.mu === "number");
+  const hi = forward.find((t) => Math.abs((t.mu ?? 0) - 0.95) < 0.02);
+  const lo = forward.find((t) => Math.abs((t.mu ?? 0) - 0.5) < 0.02);
+  if (!hi || !lo) return "Save one forward heading hold at 0.95 and one at 0.50. Distance, mean speed, and peak slip are compared after both exist. No result is written before that.";
+  const slip = lo.summary.peakSlip - hi.summary.peakSlip;
+  const dist = lo.summary.distance - hi.summary.distance;
+  return `Measured, same heading hold, forward. μ 0.95: ${hi.summary.distance.toFixed(1)} m, mean speed ${hi.summary.meanSpeed.toFixed(2)} m/s, peak slip ${hi.summary.peakSlip.toFixed(2)}. μ 0.50: ${lo.summary.distance.toFixed(1)} m, mean speed ${lo.summary.meanSpeed.toFixed(2)} m/s, peak slip ${lo.summary.peakSlip.toFixed(2)}. Lower friction changed distance by ${dist >= 0 ? "+" : ""}${dist.toFixed(1)} m and peak slip by ${slip >= 0 ? "+" : ""}${slip.toFixed(2)}.`;
+}
+
+function trialCsv(rec: TrialRecord) {
+  const head = ["t_s", "x_m", "y_m", "speed_m_s", "slip", "pitch_deg", "roll_deg", "grade_deg", "rocker_l_deg", "rocker_r_deg", "bogie_l_deg", "bogie_r_deg", "pack_W", "wheel_W", "battery_pct", "yaw_deg", "cmd", "slip_fl", "slip_fr", "slip_ml", "slip_mr", "slip_rl", "slip_rr"];
+  const lines = rec.samples.map((s) => {
+    const slips = s.slips ?? [];
+    const cells = [
+      s.t,
+      s.x,
+      s.y,
+      s.speed,
+      s.slip,
+      s.pitch,
+      s.roll,
+      s.grade,
+      s.rocker[0] ?? 0,
+      s.rocker[1] ?? 0,
+      s.bogie[0] ?? 0,
+      s.bogie[1] ?? 0,
+      s.drawW,
+      s.wheelW,
+      s.batt,
+      s.yaw ?? 0,
+      s.cmd ?? 0,
+      slips[0] ?? 0,
+      slips[1] ?? 0,
+      slips[2] ?? 0,
+      slips[3] ?? 0,
+      slips[4] ?? 0,
+      slips[5] ?? 0,
+    ];
+    return cells.map((n) => Number(n).toFixed(4)).join(",");
+  });
+  const blob = new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `helionx-${rec.kind}-mu${(rec.mu ?? 0).toFixed(2)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function TestBench({
+  hud,
+  trials,
+  onClose,
+  onStart,
+  onStop,
+  onDrop,
+}: {
+  hud: HudSnapshot;
+  trials: TrialRecord[];
+  onClose: () => void;
+  onStart: (kind: TrialKind, dir: 1 | -1, mu: number, speed: number, seconds: number) => void;
+  onStop: () => void;
+  onDrop: (id: string) => void;
+}) {
+  const [a, setA] = useState(trials[0]?.id ?? "");
+  const [b, setB] = useState(trials[1]?.id ?? "");
+  const [openId, setOpenId] = useState(trials[0]?.id ?? "");
+  const [dir, setDir] = useState<1 | -1>(1);
+  const [mu, setMu] = useState<0.95 | 0.5>(0.95);
+  const [speed, setSpeed] = useState(0.4);
+  const [seconds, setSeconds] = useState(15);
+  const speeds = [0.04, 0.15, 0.4, 0.8];
+  const times = [5, 10, 15, 30, 45, 60];
+  const left = trials.find((t) => t.id === a);
+  const right = trials.find((t) => t.id === b);
+  const open = trials.find((t) => t.id === openId) ?? trials[0];
+  const kinds: { id: TrialKind; label: string; about: string }[] = [
+    { id: "straight", label: "Heading hold", about: "Flat ground, stay on a line" },
+    { id: "grade", label: "Rim climb", about: "From the crater floor, up and out" },
+    { id: "pivot", label: "Turn in place", about: "Flat ground, yaw 180°" },
+    { id: "coast", label: "Throttle cut", about: "Flat ground, then roll" },
+    { id: "rock", label: "Rock climb", about: "Flat ground, 12 stones" },
+    { id: "manual", label: "Record while I drive", about: "Starts now" },
+  ];
+  const countdown = hud.trial.on && hud.trial.phase === "arm" ? Math.max(0, Math.ceil(3 - hud.trial.t)) : 0;
+  const cell = (n: number, unit: string, d = 1) => `${n.toFixed(d)}${unit}`;
+  const delta = (p: number, q: number, unit: string, d = 1) => `${(p - q >= 0 ? "+" : "")}${(p - q).toFixed(d)}${unit}`;
+  return (
+    <div className="absolute inset-x-3 bottom-3 z-30 max-h-[78%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-10rem)] lg:w-[440px]">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="font-mono text-[11px] tracking-[0.16em] text-muted">MODEL TESTS</h2>
+        <button type="button" className="font-mono text-xs text-fg" onClick={onClose}>
+          CLOSE
+        </button>
+      </div>
+      <p className="text-[12px] leading-snug text-muted">
+        Pick a direction, a speed, and how long the run should last. 0.04 m/s is the real Perseverance traverse rate. The timer starts after the 3 second hold.
+      </p>
+      <p className="mt-2 text-[12px] leading-snug text-fg">{frictionNote(trials)}</p>
+      <div className="mt-3 flex gap-1.5">
+        <button type="button" onClick={() => setDir(1)} className={`h-8 flex-1 border font-mono text-[11px] ${dir > 0 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+          Forward
+        </button>
+        <button type="button" onClick={() => setDir(-1)} className={`h-8 flex-1 border font-mono text-[11px] ${dir < 0 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+          Reverse
+        </button>
+      </div>
+      <div className="mt-1.5 flex gap-1.5">
+        {speeds.map((v) => (
+          <button key={v} type="button" onClick={() => setSpeed(v)} className={`h-8 flex-1 border font-mono text-[11px] ${speed === v ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+            {v.toFixed(2)}
+          </button>
+        ))}
+      </div>
+      <div className="mt-1.5 flex gap-1.5">
+        {times.map((n) => (
+          <button key={n} type="button" onClick={() => setSeconds(n)} className={`h-8 flex-1 border font-mono text-[11px] ${seconds === n ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+            {n}s
+          </button>
+        ))}
+      </div>
+      <div className="mt-1.5 flex gap-1.5">
+        <button type="button" onClick={() => setMu(0.95)} className={`h-8 flex-1 border font-mono text-[11px] ${mu === 0.95 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+          μ 0.95
+        </button>
+        <button type="button" onClick={() => setMu(0.5)} className={`h-8 flex-1 border font-mono text-[11px] ${mu === 0.5 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+          μ 0.50
+        </button>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-1.5">
+        {kinds.map((k) => (
+          <button key={k.id} type="button" disabled={hud.trial.on} onClick={() => onStart(k.id, dir, mu, speed, seconds)} className="border border-line bg-bg px-2 py-1.5 text-left disabled:opacity-40">
+            <span className="block font-mono text-[11px] text-fg">{k.label}</span>
+            <span className="block text-[10px] text-muted">{k.about}</span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 flex items-center justify-between font-mono text-[11px]">
+        <span className="text-muted">
+          {hud.trial.on
+            ? countdown > 0
+              ? `${hud.trial.label} · starts in ${countdown} s`
+              : `${hud.trial.label} · ${Math.max(0, hud.trial.limit - hud.trial.t).toFixed(0)} s left`
+            : "Idle"}
+        </span>
+        <button type="button" disabled={!hud.trial.on} onClick={onStop} className="h-8 border border-line px-3 text-fg disabled:opacity-40">
+          Stop
+        </button>
+      </div>
+      {open && open.samples.length > 2 ? <TrialReadout rec={open} /> : null}
+      <div className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">SAVED</div>
+      <ul className="mt-1 max-h-36 space-y-1 overflow-y-auto">
+        {trials.length === 0 ? <li className="text-[12px] text-muted">No runs saved yet.</li> : null}
+        {trials.map((t) => (
+          <li key={t.id} className="flex items-center justify-between gap-2 border border-white/10 px-2 py-1 font-mono text-[10px]">
+            <button type="button" className="min-w-0 truncate text-left text-fg" onClick={() => setOpenId(t.id)}>
+              {t.label} · {t.summary.distance.toFixed(1)} m · slip {t.summary.peakSlip.toFixed(2)}
+            </button>
+            <button type="button" className="text-muted" onClick={() => trialCsv(t)}>
+              csv
+            </button>
+            <button type="button" className="text-muted" onClick={() => onDrop(t.id)}>
+              drop
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
+        <select className="h-8 border border-line bg-bg px-1 text-fg" value={a} onChange={(e) => setA(e.target.value)}>
+          <option value="">Compare A</option>
+          {trials.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label} {t.summary.duration.toFixed(0)}s
+            </option>
+          ))}
+        </select>
+        <select className="h-8 border border-line bg-bg px-1 text-fg" value={b} onChange={(e) => setB(e.target.value)}>
+          <option value="">Compare B</option>
+          {trials.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label} {t.summary.duration.toFixed(0)}s
+            </option>
+          ))}
+        </select>
+      </div>
+      {left && right ? (
+        <table className="mt-2 w-full font-mono text-[10px] text-muted">
+          <thead>
+            <tr className="text-left text-fg">
+              <th className="py-1"></th>
+              <th>A</th>
+              <th>B</th>
+              <th>A−B</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                ["Time", left.summary.duration, right.summary.duration, " s", 1],
+                ["Distance", left.summary.distance, right.summary.distance, " m", 1],
+                ["Mean speed", left.summary.meanSpeed, right.summary.meanSpeed, " m/s", 2],
+                ["Peak pitch", left.summary.peakPitch, right.summary.peakPitch, "°", 1],
+                ["Peak roll", left.summary.peakRoll, right.summary.peakRoll, "°", 1],
+                ["Peak slip", left.summary.peakSlip, right.summary.peakSlip, "", 2],
+                ["Peak rocker", left.summary.peakRocker, right.summary.peakRocker, "°", 1],
+                ["Peak bogie", left.summary.peakBogie, right.summary.peakBogie, "°", 1],
+                ["Mean pack", left.summary.meanDraw ?? 0, right.summary.meanDraw ?? 0, " W", 0],
+                ["Peak pack", left.summary.peakDraw ?? 0, right.summary.peakDraw ?? 0, " W", 0],
+                ["Mean wheels", left.summary.meanWheelW ?? 0, right.summary.meanWheelW ?? 0, " W", 0],
+                ["Pack energy", left.summary.energyWh ?? 0, right.summary.energyWh ?? 0, " Wh", 3],
+                ["Wh/km", left.summary.whPerKm ?? 0, right.summary.whPerKm ?? 0, "", 0],
+                ["Battery end", left.summary.battEnd ?? 0, right.summary.battEnd ?? 0, "%", 1],
+              ] as [string, number, number, string, number][]
+            ).map(([name, p, q, unit, d]) => (
+              <tr key={name}>
+                <td className="py-0.5">{name}</td>
+                <td>{cell(p, unit, d)}</td>
+                <td>{cell(q, unit, d)}</td>
+                <td>{delta(p, q, unit, d)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
     </div>
   );
 }
@@ -912,6 +1248,17 @@ function FieldMap({ hud, onClose }: { hud: HudSnapshot; onClose: () => void }) {
     const Y = (y: number) => h / 2 - (y - cy) * scale;
     ctx.fillStyle = "#10161c";
     ctx.fillRect(0, 0, w, h);
+    const step = 10;
+    const x0s = Math.floor((cx - span) / step) * step;
+    const y0s = Math.floor((cy - span) / step) * step;
+    for (let x = x0s; x < cx + span; x += step) {
+      for (let y = y0s; y < cy + span; y += step) {
+        const deg = slopeDeg(x, y, step);
+        if (deg < 4) continue;
+        ctx.fillStyle = `rgba(196, 122, 64, ${Math.min(0.42, deg / 36)})`;
+        ctx.fillRect(X(x), Y(y + step), Math.max(2, step * scale), Math.max(2, step * scale));
+      }
+    }
     ctx.strokeStyle = "#24303a";
     ctx.lineWidth = 1;
     const x0 = Math.floor((cx - span) / 20) * 20;
@@ -940,6 +1287,15 @@ function FieldMap({ hud, onClose }: { hud: HudSnapshot; onClose: () => void }) {
     ctx.beginPath();
     hud.trailR.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
     ctx.stroke();
+    if (hud.plan.length > 1) {
+      ctx.strokeStyle = "#7ec8ff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      hud.plan.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.lineWidth = 1;
     for (const c of CRATERS) {
       ctx.strokeStyle = "rgba(190,180,160,0.45)";
@@ -1072,7 +1428,16 @@ function Minimap({ hud, open, onOpen }: { hud: HudSnapshot; open: boolean; onOpe
     ctx.beginPath();
     hud.trailR.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
     ctx.stroke();
-    ctx.lineWidth = 1;
+    if (hud.plan.length > 1) {
+      ctx.strokeStyle = "#7ec8ff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      hud.plan.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1;
+    }
     ctx.strokeStyle = "rgba(180,170,150,0.7)";
     for (const c of CRATERS) {
       ctx.beginPath();

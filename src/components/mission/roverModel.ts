@@ -81,18 +81,21 @@ export function attachM2020(groups: Record<string, THREE.Object3D>) {
               m.userData.tuned = true;
               if (m.map) {
                 m.map.colorSpace = THREE.SRGBColorSpace;
-                m.map.anisotropy = 8;
+                m.map.anisotropy = 16;
                 m.map.needsUpdate = true;
                 m.color.set(0xffffff);
-                m.metalness = 0.16;
-                m.roughness = 0.58;
+                m.metalness = 0.2;
+                m.roughness = 0.4;
+                m.envMapIntensity = 0.9;
                 m.bumpMap = null;
                 m.bumpScale = 0;
               } else {
-                m.metalness = 0.42;
-                m.roughness = 0.5;
+                m.color.set(0xc5c3bc);
+                m.metalness = 0.32;
+                m.roughness = 0.46;
+                m.envMapIntensity = 0.75;
                 if (!m.bumpMap) m.bumpMap = panelBump();
-                m.bumpScale = 0.05;
+                m.bumpScale = 0.04;
               }
               m.needsUpdate = true;
             }

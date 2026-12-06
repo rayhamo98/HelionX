@@ -115,7 +115,7 @@ export const CHALLENGES: Challenge[] = [
   {
     id: 9,
     name: "Nine poles",
-    brief: "Nine numbered poles. Drive through each one. Order does not matter.",
+    brief: "Nine numbered poles. Drive through each one. Score only in order: 1, then 2, then 3.",
     stations: stations([
       [14, 4],
       [40, 16],

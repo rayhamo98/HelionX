@@ -10,10 +10,12 @@ export type Rock = {
 };
 
 export function rockSolid(r: Rock) {
-  const R = Math.max(r.sx, r.sy, r.sz, 0.06);
-  const crown = R * 0.4;
-  const hz = Math.max(0.025, R * 0.13);
-  return { hx: R * 0.85, hy: R * 0.68, hz, crown, yaw: r.yaw };
+  const R = Math.max(r.sx, r.sy, r.sz, 0.08);
+  const hx = R * 0.95;
+  const hy = R * 0.78;
+  const hz = Math.max(0.045, R * 0.26);
+  const crown = hz * 2;
+  return { hx, hy, hz, crown, yaw: r.yaw };
 }
 
 export type Xy = { x: number; y: number };
@@ -140,6 +142,60 @@ export const ROCKS: Rock[] = (() => {
       yaw: cobble() * 6,
       kind: "sphere",
       tint: cobble(),
+    });
+  }
+  const course: Rock[] = [];
+  let courseX = -78;
+  for (let i = 0; i < 12; i++) {
+    if (i) courseX += 1.9;
+    const side = i % 2 === 0 ? 1 : -1;
+    const R = 0.13 + i * 0.012;
+    course.push({
+      x: courseX,
+      y: -100 + side * 1.02,
+      sx: R,
+      sy: R * 0.85,
+      sz: R * 0.7,
+      yaw: i * 0.4,
+      kind: "sphere",
+      tint: 0.25 + i * 0.03,
+    });
+  }
+  rocks.unshift(
+    ...course,
+    { x: 9.2, y: -0.7, sx: 0.44, sy: 0.36, sz: 0.4, yaw: 0.2, kind: "sphere", tint: 0.4 },
+    { x: 9.6, y: 0.85, sx: 0.4, sy: 0.34, sz: 0.38, yaw: 1.1, kind: "sphere", tint: 0.55 },
+    { x: 13.4, y: 0.15, sx: 0.62, sy: 0.5, sz: 0.48, yaw: 0.6, kind: "sphere", tint: 0.3 },
+    { x: 17.5, y: -0.45, sx: 0.5, sy: 0.4, sz: 0.42, yaw: 0.9, kind: "sphere", tint: 0.7 },
+    { x: 21.2, y: 0.6, sx: 0.48, sy: 0.4, sz: 0.4, yaw: 0.3, kind: "sphere", tint: 0.15 },
+  );
+  const wide = mulberry32(4401);
+  let wideN = 0;
+  const pads: [number, number, number][] = [
+    [-92, -80, 8],
+    [-70, -88, 8],
+    [-80, -108, 8],
+    [-24, -16, 7],
+  ];
+  while (rocks.length < 980 && wideN < 7000) {
+    wideN++;
+    const x = (wide() * 2 - 1) * 280;
+    const y = (wide() * 2 - 1) * 280;
+    if (x * x + y * y < 55 * 55) continue;
+    if (Math.abs(y + 100) < 3.2 && x < -40 && x > -96) continue;
+    if (pads.some(([px, py, pr]) => (x - px) ** 2 + (y - py) ** 2 < pr * pr)) continue;
+    const big = wide() > 0.86;
+    const sx = 0.16 + wide() * (big ? 0.95 : 0.32);
+    if (blocked(x, y, sx + 0.5)) continue;
+    rocks.push({
+      x,
+      y,
+      sx,
+      sy: sx * (0.7 + wide() * 0.45),
+      sz: sx * (0.28 + wide() * 0.22),
+      yaw: wide() * 6,
+      kind: "sphere",
+      tint: wide(),
     });
   }
   return rocks;
