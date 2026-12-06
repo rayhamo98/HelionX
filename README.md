@@ -1,8 +1,10 @@
 # HelionX
 
-HelionX is a browser lunar driving trainer. It puts a Perseverance rover and an original Apollo-style lunar rover on one cratered field, at lunar gravity, so you can drive them and send short command sequences.
+HelionX is a browser lunar driving trainer. It puts a Perseverance-class rover and an original lunar rover on one cratered field so you can drive them, run short command sequences, and record mobility tests.
 
-It is a personal project. It is not NASA flight software, not a ROS 2 stack, and not an entry for the NASA Deep Space Autonomous Robotics Challenge.
+It is a personal project. It is not NASA flight software, not a ROS 2 stack, and not a prediction of a real traverse.
+
+![Perseverance on the field](docs/perseverance.png)
 
 ## Stack
 
@@ -10,12 +12,14 @@ It is a personal project. It is not NASA flight software, not a ROS 2 stack, and
 | --- | --- |
 | App | TypeScript, React, Vite |
 | Graphics | Three.js |
-| Physics | MuJoCo 3.16, official WebAssembly build (`@mujoco/mujoco`) |
+| Physics | MuJoCo 3.16, official WebAssembly build |
 | Perseverance mesh | NASA/JPL-Caltech public URDF, release URS307049 |
 | Lunar rover | Original model in this repo. NASA does not publish an LRV URDF |
 | Command window | A small Python and C++ subset parsed in the page. It is not CPython and not a C++ compiler |
 
-The scene gravity is lunar, 1.62 m/s². A Perseverance test switches that run to 3.71 m/s² on this same terrain. That is not a Mars prediction. A flight Perseverance traverse is about 0.042 m/s, and the Apollo LRV about 0.05 m/s. The trainer drives faster than that. The on-screen methods note says which numbers are published and which are trainer choices.
+The scene starts at lunar gravity, 1.62 m/s². A Perseverance test switches that run to 3.71 m/s² on this same terrain. That is not a Mars prediction. Published Perseverance mass is 1,025 kg. The split across links, and the inertias, are trainer choices. Perseverance power on screen is an MMRTG-style 110 W source, not solar charging.
+
+A flight Perseverance traverse is about 0.042 m/s. Manual drive is faster so you can cross the field: Slow 0.20 m/s, Cruise 0.60 m/s, Climb 1.00 m/s.
 
 ## Install
 
@@ -26,19 +30,46 @@ npm install
 npm run dev
 ```
 
-Open the URL Vite prints (port 8080) and press **Start**.
+Open http://localhost:8080 and press **Start**.
 
 ## Drive
 
 | Input | Action |
 | --- | --- |
-| W / S or stick | Drive / reverse. Releasing coasts, then stops |
+| W / S | Drive / reverse. Releasing coasts, then stops |
 | A / D | Steer |
 | L or the vehicle button | Switch between Perseverance and the lunar rover |
 | C | Camera: chase, orbit, mast |
-| N | Day / night. Lights follow the rover you are driving |
+| N or DAY / NIGHT | Lights follow the rover you are driving |
 | Front, Sides, Rear | Lamps for the rover you are driving |
+| Slow, Cruise, Climb | Manual speed cap |
 | Scroll | Zoom the chase camera |
+
+Perseverance holds about 1.5 m off landed hardware and the other rover. Rocks do not stop it. On a challenge it replans around hardware.
+
+## Tests
+
+**TEST** is separate from the methods note. Pick a direction, a speed, a run length, and a friction, then start a case. The run holds for 3 seconds, then drives for the time you picked.
+
+| Control | Choices |
+| --- | --- |
+| Direction | Forward, Reverse |
+| Speed | 0.04, 0.15, 0.40, 0.80 m/s. 0.04 is the flight traverse rate |
+| Timer | 5, 10, 15, 30, 45, 60 seconds |
+| Friction | μ 0.95 or μ 0.50 |
+
+| Test | What it does |
+| --- | --- |
+| Heading hold | Flat ground, stay on a line |
+| Rim climb | From the crater floor, up and out |
+| Turn in place | Flat ground, yaw |
+| Throttle cut | Power for half the timer, then coast |
+| Rock climb | Flat ground, a line of stones |
+| Record while I drive | Samples the rover you are driving |
+
+Saved runs stay in this browser. You can compare two runs and download a CSV. Path, speed, pitch, roll, slip, and the rocker and bogie angles are read from the simulation. Watt-hours are a trainer power map, not a motor measurement. Do not quote them as flight numbers.
+
+![Model tests](docs/tests.png)
 
 ## Code lab
 
@@ -54,11 +85,11 @@ goto(40, 16)              meters from the pad
 
 `for` loops are supported, with a 4-space indent in Python. RUN drives the rover named in `vehicle()` and moves the camera to it. Switching vehicles with L does not move a program onto the other rover.
 
+![Code lab](docs/code.png)
+
 ## Challenges
 
-Press **Challenge**, then 1–9, then **START**. Challenge 1 writes the route and drives it. Challenges 2–9 only list the pole coordinates. You write the `goto` lines and press **RUN**. A pole scores only in order, 1 then 2 then 3, and only while that program is running. Inside 2.6 m counts. Manual driving does not score.
-
-**TEST** is separate from the brief. Heading hold, rim climb, turn in place, and throttle cut each wait 3 seconds, then run. Pick **Forward** or **Reverse**, and slide friction **0.95** or **0.50**. The heading-hold pair is the sensitivity check. Each saved run downloads as CSV. The measured comparison is written on TEST and in the methods note after both forward heading holds exist. Saved runs stay in this browser.
+Press **Code**, then pick 1–9, then **START**. Challenge 1 writes the route and drives it. Challenges 2–9 only list the pole coordinates. You write the `goto` lines and press **RUN**. A pole scores only in order, 1 then 2 then 3, and only while that program is running. Inside 2.6 m counts. Manual driving does not score.
 
 | # | Name |
 | --- | --- |
@@ -72,15 +103,11 @@ Press **Challenge**, then 1–9, then **START**. Challenge 1 writes the route an
 | 8 | Full tour |
 | 9 | Nine poles |
 
-Challenge 1 fills the editor. The methods note in the side panel is the guide for what each number means.
+## Lunar rover
 
-## Screenshots
+![Lunar rover](docs/lunar-rover.png)
 
-![Perseverance on the field](screenshots/rover-day.png)
-
-![Lunar rover](screenshots/lrv-final.png)
-
-![Code lab](screenshots/code-python.jpg)
+The lunar rover is this project's vehicle. It is not the Apollo LRV, and its mass is not Apollo's 210 kg.
 
 ## License
 
@@ -88,6 +115,6 @@ Original code and the original lunar rover model are under the MIT License. See 
 
 MuJoCo is Apache-2.0, Copyright DeepMind Technologies Limited. See [MuJoCo](https://github.com/google-deepmind/mujoco).
 
-The Perseverance meshes in `public/models/m2020/` are NASA/JPL-Caltech, from [nasa-jpl/m2020-urdf-models](https://github.com/nasa-jpl/m2020-urdf-models), release URS307049. Credit NASA/JPL-Caltech. Rover modeling and texturing by Zareh Gorjian. That repository does not ship an Apache or MIT license, so those files stay under the NASA/JPL-Caltech credit. They are not covered by the MIT license on this repo.
+The Perseverance meshes in `public/models/m2020/` are NASA/JPL-Caltech, from [nasa-jpl/m2020-urdf-models](https://github.com/nasa-jpl/m2020-urdf-models), release URS307049. Credit NASA/JPL-Caltech. Rover modeling and texturing by Zareh Gorjian. Those files stay under that credit. They are not covered by the MIT license on this repo.
 
 The Apollo Lunar Module mesh is a NASA 3D Resources model. Surveyor, ALSEP, and the retroreflector in the hardware park are original stand-ins, not the real articles, and they are not at their real coordinates.
