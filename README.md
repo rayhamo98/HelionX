@@ -4,7 +4,7 @@ HelionX is a browser lunar driving trainer. It puts a Perseverance-class rover a
 
 It is a personal project. It is not NASA flight software, not a ROS 2 stack, and not a prediction of a real traverse.
 
-![Perseverance on the field](docs/perseverance.png)
+![Perseverance on the field](docs/day.png)
 
 ## Stack
 
@@ -71,6 +71,8 @@ Saved runs stay in this browser. You can compare two runs and download a CSV. Pa
 
 ![Model tests](docs/tests.png)
 
+![A saved turn-in-place run](docs/test-result.png)
+
 ## Code lab
 
 Open **Code**. Switch the tab between Python and C++. Both languages call the same functions:
@@ -103,9 +105,15 @@ Press **Code**, then pick 1–9, then **START**. Challenge 1 writes the route an
 | 8 | Full tour |
 | 9 | Nine poles |
 
-## Lunar rover
+## Night
 
-![Lunar rover](docs/lunar-rover.png)
+![Lights on](docs/night.png)
+
+![Mast camera](docs/mast.png)
+
+![Earth over the field](docs/earth.png)
+
+## Lunar rover
 
 The lunar rover is this project's vehicle. It is not the Apollo LRV, and its mass is not Apollo's 210 kg.
 
