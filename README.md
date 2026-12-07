@@ -19,7 +19,7 @@ It is a personal project. It is not NASA flight software, not a ROS 2 stack, and
 
 The scene starts at lunar gravity, 1.62 m/s². A Perseverance test switches that run to 3.71 m/s² on this same terrain. That is not a Mars prediction. Published Perseverance mass is 1,025 kg. The split across links, and the inertias, are trainer choices. Perseverance power on screen is an MMRTG-style 110 W source, not solar charging.
 
-A flight Perseverance traverse is about 0.042 m/s. Manual drive is faster so you can cross the field: Slow 0.20 m/s, Cruise 0.60 m/s, Climb 1.00 m/s.
+A flight Perseverance traverse is about 0.042 m/s. Manual drive is faster so you can cross the field: Slow 0.20 m/s, Cruise 0.60 m/s, Fast 1.00 m/s.
 
 ## Install
 
@@ -42,7 +42,7 @@ Open http://localhost:8080 and press **Start**.
 | C | Camera: chase, orbit, mast |
 | N or DAY / NIGHT | Lights follow the rover you are driving |
 | Front, Sides, Rear | Lamps for the rover you are driving |
-| Slow, Cruise, Climb | Manual speed cap |
+| Slow, Cruise, Fast | Manual speed cap |
 | Scroll | Zoom the chase camera |
 
 Perseverance holds about 1.5 m off landed hardware and the other rover. Rocks do not stop it. On a challenge it replans around hardware.
