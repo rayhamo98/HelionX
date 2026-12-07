@@ -4,6 +4,10 @@ HelionX is a browser lunar driving trainer. It puts a Perseverance-class rover a
 
 It is a personal project. It is not NASA flight software, not a ROS 2 stack, and not a prediction of a real traverse.
 
+Open it in the browser. No install. Press **Start**.
+
+https://helion-x.vercel.app
+
 ![Perseverance on the field](docs/day.png)
 
 ## Stack
