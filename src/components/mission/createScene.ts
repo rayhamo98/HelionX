@@ -860,19 +860,24 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   void attachM2020(bodies);
   const lrvWings = buildLrvVisual(bodies);
 
+  const roverLampMounts: Record<"front" | "side" | "rear", [number, number, number, number, number, number][]> = {
+    front: [
+      [1.06, 0.4, 1.5, 1, 0.04, -0.16],
+      [1.06, -0.4, 1.5, 1, -0.04, -0.16],
+    ],
+    side: [
+      [0.18, 0.7, 1.4, 0.05, 1, -0.1],
+      [0.18, -0.82, 1.4, 0.05, -1, -0.1],
+    ],
+    rear: [
+      [-1.46, 0.36, 1.42, -1, 0.04, -0.12],
+      [-1.46, -0.36, 1.42, -1, -0.04, -0.12],
+    ],
+  };
   const roverLamps = {
-    front: mountLamps(bodies.rover, [
-      [1.38, 0.32, 1.12, 1, 0.05, -0.22],
-      [1.38, -0.32, 1.12, 1, -0.05, -0.22],
-    ], 0xfff1d0, true),
-    side: mountLamps(bodies.rover, [
-      [0.1, 0.78, 1.05, 0.05, 1, -0.22],
-      [0.1, -0.78, 1.05, 0.05, -1, -0.22],
-    ], 0xfff1d0, true),
-    rear: mountLamps(bodies.rover, [
-      [-1.58, 0.26, 1.08, -1, 0.04, -0.18],
-      [-1.58, -0.26, 1.08, -1, -0.04, -0.18],
-    ], 0xff5a4a, true),
+    front: mountLamps(bodies.rover, roverLampMounts.front, 0xfff1d0, true),
+    side: mountLamps(bodies.rover, roverLampMounts.side, 0xfff1d0, true),
+    rear: mountLamps(bodies.rover, roverLampMounts.rear, 0xff5a4a, true),
   };
   const strobeMat = new THREE.MeshStandardMaterial({ color: 0x2a1212, emissive: 0xff1e1e, emissiveIntensity: 0.15, roughness: 0.3 });
   const strobeHouse = new THREE.MeshStandardMaterial({ color: 0xb7b3aa, roughness: 0.4, metalness: 0.6 });
@@ -905,16 +910,17 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     return mesh;
   };
-  for (const [x, y, z] of [
-    [1.38, 0.32, 1.12],
-    [1.38, -0.32, 1.12],
-    [0.1, 0.78, 1.05],
-    [0.1, -0.78, 1.05],
-    [-1.58, 0.26, 1.08],
-    [-1.58, -0.26, 1.08],
-  ] as const) {
-    const deckZ = 0.9;
-    bodies.rover.add(lampCable(x, y, z - 0.04, x, y, deckZ), lampCable(x, y, deckZ, x * 0.25, y * 0.35, deckZ));
+  for (const group of [roverLampMounts.front, roverLampMounts.side, roverLampMounts.rear]) {
+    for (const [x, y, z, ax, ay, az] of group) {
+      const aim = new THREE.Vector3(ax, ay, az).normalize();
+      const back = aim.clone().multiplyScalar(-0.16);
+      const ix = Math.max(-0.55, Math.min(0.55, x * 0.28));
+      const iy = y * 0.12;
+      bodies.rover.add(
+        lampCable(x, y, z, x + back.x, y + back.y, z + back.z),
+        lampCable(x + back.x, y + back.y, z + back.z, ix, iy, 1.22),
+      );
+    }
   }
   addGroundScan(bodies.rover, 0.15, 0, 0.68);
   let strobeClock = 0;
@@ -1382,16 +1388,19 @@ function mountLamps(
     const stem = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.02, 0.02), houseMat);
     stem.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), aim.clone().multiplyScalar(-1));
     stem.position.copy(aim).multiplyScalar(-0.05);
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.012), houseMat);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.012), houseMat);
     plate.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), aim.clone().multiplyScalar(-1));
-    plate.position.copy(aim).multiplyScalar(-0.09);
+    plate.position.copy(aim).multiplyScalar(-0.08);
+    const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 6), houseMat);
+    peg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim.clone().multiplyScalar(-1));
+    peg.position.copy(aim).multiplyScalar(-0.18);
     const can = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.05, 10), houseMat);
     can.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim);
     const lensMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.02, roughness: 0.22 });
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.04, 12), lensMat);
     lens.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), aim);
     lens.position.copy(aim).multiplyScalar(0.026);
-    g.add(stem, plate, can, lens);
+    g.add(stem, plate, peg, can, lens);
     lenses.push(lensMat);
     if (withBeam) addSpot(g, aim, points.length > 1 && i > 0);
     parent.add(g);
