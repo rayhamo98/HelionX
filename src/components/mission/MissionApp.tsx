@@ -304,6 +304,75 @@ function LabEditor({
   );
 }
 
+function PhoneStick({ input, onDrive }: { input: Input; onDrive: () => void }) {
+  const pad = useRef<HTMLDivElement>(null);
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const [show, setShow] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1024px)");
+    const apply = () => setShow(mq.matches);
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  if (!show) return null;
+
+  function place(clientX: number, clientY: number) {
+    const el = pad.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    const max = box.width * 0.34;
+    let dx = clientX - (box.left + box.width / 2);
+    let dy = clientY - (box.top + box.height / 2);
+    const mag = Math.hypot(dx, dy) || 1;
+    if (mag > max) {
+      dx = (dx / mag) * max;
+      dy = (dy / mag) * max;
+    }
+    input.joyX = dx / max;
+    input.joyY = -dy / max;
+    setKnob({ x: dx, y: dy });
+    if (Math.hypot(input.joyX, input.joyY) > 0.15) onDrive();
+  }
+
+  function release() {
+    input.joyX = 0;
+    input.joyY = 0;
+    setKnob({ x: 0, y: 0 });
+  }
+
+  function down(e: PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    place(e.clientX, e.clientY);
+  }
+
+  return (
+    <div className="absolute bottom-28 left-3 z-30 flex flex-col items-center gap-1">
+      <div
+        ref={pad}
+        onPointerDown={down}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) place(e.clientX, e.clientY);
+        }}
+        onPointerUp={release}
+        onPointerCancel={release}
+        className="relative size-32 rounded-full border border-line bg-surface/80"
+        style={{ touchAction: "none" }}
+        aria-label="Drive stick"
+      >
+        <div
+          className="absolute top-1/2 left-1/2 size-12 rounded-full border border-fg bg-fg/90"
+          style={{ transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))` }}
+        />
+      </div>
+      <span className="font-mono text-[10px] tracking-[0.16em] text-muted">DRIVE</span>
+    </div>
+  );
+}
+
 export function MissionApp() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<Input | null>(null);
@@ -714,6 +783,8 @@ export function MissionApp() {
           </div>
         </div>
       </footer>
+
+      {started ? <PhoneStick input={input} onDrive={release} /> : null}
 
       {started ? null : (
         <div className="absolute inset-0 z-20 flex items-end justify-center bg-bg/70 p-4 backdrop-blur-[2px] md:items-center">
