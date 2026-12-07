@@ -751,14 +751,15 @@ export function MissionApp() {
                   pack.side = !pack.side;
                 }}
               />
-              <Seg
-                on={h.lamps.rear}
-                label="Rear"
-                onClick={() => {
-                  const pack = input.vehicle === "lrv" ? input.lrvLamps : input.roverLamps;
-                  pack.rear = !pack.rear;
-                }}
-              />
+              {h.vehicle === "lrv" ? (
+                <Seg
+                  on={h.lamps.rear}
+                  label="Rear"
+                  onClick={() => {
+                    input.lrvLamps.rear = !input.lrvLamps.rear;
+                  }}
+                />
+              ) : null}
               <Seg on={codeOpen || h.code.on} label="Code" onClick={() => setCodeOpen((v) => !v)} />
               <Seg
                 on={h.task.armed}

@@ -857,17 +857,13 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     bodies[name] = g;
     scene.add(g);
   }
-  const roverLampMounts: Record<"front" | "side" | "rear", [number, number, number, number, number, number][]> = {
+  const roverLampMounts: Record<"front" | "side", [number, number, number, number, number, number][]> = {
     front: [
       [1.06, -0.4, 1.04, 1, 0, 0],
     ],
     side: [
       [0.55, 0.8, 1.06, 0, 1, 0],
       [0.55, -0.8, 1.06, 0, -1, 0],
-    ],
-    rear: [
-      [-1.12, 0.28, 1.55, -1, 0, 0],
-      [-1.12, -0.28, 1.55, -1, 0, 0],
     ],
   };
   const lampWire = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.5, metalness: 0.4 });
@@ -887,31 +883,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   const roverLamps = {
     front: mountPack(roverLampMounts.front, 0xfff1d0),
     side: mountPack(roverLampMounts.side, 0xfff1d0),
-    rear: mountPack(roverLampMounts.rear, 0xff5a4a),
   };
-  const lampGroups = [...roverLamps.front.groups, ...roverLamps.side.groups, ...roverLamps.rear.groups];
+  const lampGroups = [...roverLamps.front.groups, ...roverLamps.side.groups];
   void attachM2020(bodies).then(() => seatRoverLamps(bodies.rover, lampGroups));
   const lrvWings = buildLrvVisual(bodies);
-  const strobeMat = new THREE.MeshStandardMaterial({ color: 0x2a1212, emissive: 0xff1e1e, emissiveIntensity: 0.15, roughness: 0.3 });
-  const strobeHouse = new THREE.MeshStandardMaterial({ color: 0xb7b3aa, roughness: 0.4, metalness: 0.6 });
-  const strobe = new THREE.Group();
-  strobe.position.set(-1.12, 0, 1.42);
-  const strobeFoot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.02), strobeHouse);
-  strobeFoot.position.set(0, 0, 0.01);
-  const strobeMast = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.1, 8), strobeHouse);
-  strobeMast.rotation.x = Math.PI / 2;
-  strobeMast.position.set(0, 0, 0.07);
-  const strobeLamp = new THREE.Mesh(new THREE.SphereGeometry(0.04, 14, 10), strobeMat);
-  strobeLamp.position.set(0, 0, 0.14);
-  const strobeSpot = new THREE.SpotLight(0xff2018, 0, 18, 0.55, 0.6, 1.2);
-  strobeSpot.position.set(0, 0, 0.16);
-  const strobeTarget = new THREE.Object3D();
-  strobeTarget.position.set(-2, 0, 0.1);
-  const strobeLead = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.08, 5), strobeHouse);
-  strobeLead.position.set(0, 0, -0.02);
-  strobe.add(strobeFoot, strobeMast, strobeLamp, strobeSpot, strobeTarget, strobeLead);
-  strobeSpot.target = strobeTarget;
-  bodies.rover.add(strobe);
   addGroundScan(bodies.rover, 0.15, 0, 0.68);
   let strobeClock = 0;
 
@@ -1061,14 +1036,10 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     };
     applyLamps(roverLamps.front, sim.input.roverLamps.front);
     applyLamps(roverLamps.side, sim.input.roverLamps.side);
-    applyLamps(roverLamps.rear, sim.input.roverLamps.rear);
     applyLamps(lrvWings.lamps.front, sim.input.lrvLamps.front);
     applyLamps(lrvWings.lamps.side, sim.input.lrvLamps.side);
     applyLamps(lrvWings.lamps.rear, sim.input.lrvLamps.rear);
     strobeClock += dt;
-    const flash = strobeClock % 2 < 0.32 ? Math.sin(((strobeClock % 2) / 0.32) * Math.PI) : 0;
-    strobeMat.emissiveIntensity = 0.12 + flash * 5;
-    strobeSpot.intensity = flash * (night > 0.35 ? 90 : 28);
     const sweep = Math.sin(strobeClock * 1.5) * 0.7;
     bodies.rover.traverse((obj) => {
       if (obj.name === "ground-scan") obj.rotation.z = sweep;
@@ -1348,8 +1319,6 @@ function seatRoverLamps(rover: THREE.Object3D, groups: THREE.Group[]) {
     [new THREE.Vector3(2.6, -0.4, 1.04), new THREE.Vector3(-1, 0, 0)],
     [new THREE.Vector3(0.55, 1.8, 1.06), new THREE.Vector3(0, -1, 0)],
     [new THREE.Vector3(0.55, -1.8, 1.06), new THREE.Vector3(0, 1, 0)],
-    [new THREE.Vector3(-1.12, 0.28, 2.4), new THREE.Vector3(0, 0, -1)],
-    [new THREE.Vector3(-1.12, -0.28, 2.4), new THREE.Vector3(0, 0, -1)],
   ];
   const raycaster = new THREE.Raycaster();
   groups.forEach((g, i) => {
@@ -1363,11 +1332,6 @@ function seatRoverLamps(rover: THREE.Object3D, groups: THREE.Group[]) {
     if (!worldN) return;
     if (worldN.dot(raycaster.ray.direction) > 0) worldN.negate();
     const local = rover.worldToLocal(hit.point.clone());
-    if (i >= 3) {
-      g.position.set(local.x - 0.03, local.y, local.z);
-      g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0));
-      return;
-    }
     const nLocal = worldN.transformDirection(rover.matrixWorld.clone().invert()).normalize();
     g.position.copy(local).addScaledVector(nLocal, 0.03);
     g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), nLocal);
