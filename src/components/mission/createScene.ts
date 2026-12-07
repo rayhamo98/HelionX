@@ -989,7 +989,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     const dy = e.clientY - orbit.ly;
     if (viewMode === "orbit") {
       orbit.az -= dx * 0.005;
-      orbit.el = Math.max(0.16, Math.min(1.48, orbit.el + dy * 0.004));
+      orbit.el = Math.max(-0.28, Math.min(1.48, orbit.el + dy * 0.004));
     } else {
       mastLook.yaw -= dx * 0.0045;
       mastLook.pitch = Math.max(-0.7, Math.min(1.05, mastLook.pitch + dy * 0.004));
@@ -1237,11 +1237,11 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     let want = camPos;
     if (viewMode === "orbit") {
       const az = orbit.az;
-      const el = Math.max(0.16, Math.min(1.48, orbit.el));
+      const el = Math.max(-0.28, Math.min(1.48, orbit.el));
       const arm = new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el) + 0.2, Math.cos(el) * Math.cos(az));
       want = focusPos.clone().add(arm.multiplyScalar(orbit.dist));
       const ground = hfieldHeight(want.x, -want.z);
-      if (want.y < ground + 1.2) want.y = ground + 1.2;
+      if (want.y < ground + 0.45) want.y = ground + 0.45;
     } else if (viewMode === "mast") {
       const along = riding ? 0.5 : 1.05;
       const eyeUp = riding ? 1.72 : 2.05;
