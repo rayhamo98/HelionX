@@ -935,7 +935,7 @@ function tracesFor(rec: TrialRecord) {
     return [
       { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
       { name: "Cross-track", color: "#e2b15a", unit: "m", values: s.map((p) => p.y - y0) },
-      { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+      { name: "Slip", color: "#7dcea0", unit: "ratio", values: slip },
     ];
   }
   if (rec.kind === "grade") {
@@ -949,33 +949,92 @@ function tracesFor(rec: TrialRecord) {
     return [
       { name: "Yaw", color: "#d7e2ea", unit: "°", values: s.map((p) => p.yaw ?? 0) },
       { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
-      { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+      { name: "Slip", color: "#7dcea0", unit: "ratio", values: slip },
     ];
   }
   if (rec.kind === "coast") {
     return [
       { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
-      { name: "Throttle", color: "#e07a5f", unit: "", values: s.map((p) => p.cmd ?? 0) },
+      { name: "Throttle", color: "#e07a5f", unit: "command", values: s.map((p) => p.cmd ?? 0) },
       { name: "Pack", color: "#e2b15a", unit: "W", values: s.map((p) => p.drawW) },
     ];
   }
   return [
     { name: "Speed", color: "#7ec8ff", unit: "m/s", values: speed },
     { name: "Pitch", color: "#d7e2ea", unit: "°", values: s.map((p) => p.pitch) },
-    { name: "Slip", color: "#7dcea0", unit: "", values: slip },
+    { name: "Slip", color: "#7dcea0", unit: "ratio", values: slip },
   ];
 }
 
-function tracePoints(values: number[]) {
-  if (values.length < 2) return "";
-  const peak = Math.max(...values.map((v) => Math.abs(v)), 1e-6);
-  return values
-    .map((v, i) => {
-      const x = 8 + (i / (values.length - 1)) * 104;
-      const y = 28 - (v / peak) * 22;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+function tickText(v: number) {
+  const a = Math.abs(v);
+  if (a < 0.005) return "0";
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+
+function axisTicks(min: number, max: number) {
+  let lo = min;
+  let hi = max;
+  if (!(hi > lo)) {
+    const pad = Math.abs(lo) > 1e-6 ? Math.abs(lo) * 0.25 : 0.1;
+    lo -= pad;
+    hi += pad;
+  }
+  const span = hi - lo;
+  const rough = span / 3;
+  const mag = 10 ** Math.floor(Math.log10(rough));
+  const err = rough / mag;
+  const step = err >= 7.5 ? 10 * mag : err >= 3.5 ? 5 * mag : err >= 1.5 ? 2 * mag : mag;
+  const start = Math.ceil((lo - step * 1e-6) / step) * step;
+  const ticks: number[] = [];
+  for (let v = start; v <= hi + step * 0.01; v += step) ticks.push(Number(v.toFixed(6)));
+  return { lo, hi, ticks: ticks.length >= 2 ? ticks : [lo, hi] };
+}
+
+function EngPlot({ name, color, unit, values, times }: { name: string; color: string; unit: string; values: number[]; times: number[] }) {
+  const n = values.length;
+  const t0 = times[0] ?? 0;
+  const t1 = times[n - 1] ?? t0 + 1;
+  const { lo, hi, ticks } = axisTicks(Math.min(...values), Math.max(...values));
+  const left = 46;
+  const right = 312;
+  const top = 16;
+  const bottom = 78;
+  const xOf = (i: number) => left + (i / (n - 1)) * (right - left);
+  const yOf = (v: number) => bottom - ((v - lo) / (hi - lo || 1)) * (bottom - top);
+  const pts = values.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
+  const xTicks = [t0, t0 + (t1 - t0) / 2, t1];
+  const zero = lo < 0 && hi > 0 ? yOf(0) : null;
+  return (
+    <svg viewBox="0 0 320 96" className="h-36 w-full border border-white/10 bg-bg">
+      <text x="8" y="11" fill="#d7e2ea" fontSize="8" fontFamily="ui-monospace, monospace">
+        {name}
+        {unit ? `, ${unit}` : ""}
+      </text>
+      {ticks.map((v) => (
+        <g key={v}>
+          <line x1={left} y1={yOf(v)} x2={right} y2={yOf(v)} stroke="#2a343c" strokeWidth="0.6" />
+          <text x={left - 4} y={yOf(v) + 2.5} fill="#8ea0ab" fontSize="7" fontFamily="ui-monospace, monospace" textAnchor="end">
+            {tickText(v)}
+          </text>
+        </g>
+      ))}
+      {zero !== null ? <line x1={left} y1={zero} x2={right} y2={zero} stroke="#5c6b76" strokeWidth="0.7" /> : null}
+      <line x1={left} y1={top} x2={left} y2={bottom} stroke="#5c6b76" strokeWidth="0.7" />
+      <line x1={left} y1={bottom} x2={right} y2={bottom} stroke="#5c6b76" strokeWidth="0.7" />
+      <polyline fill="none" stroke={color} strokeWidth="1.4" points={pts} />
+      {xTicks.map((t, i) => {
+        const x = left + (i / 2) * (right - left);
+        return (
+          <text key={`${t}-${i}`} x={x} y="90" fill="#8ea0ab" fontSize="7" fontFamily="ui-monospace, monospace" textAnchor={i === 0 ? "start" : i === 2 ? "end" : "middle"}>
+            {tickText(t)} s
+          </text>
+        );
+      })}
+    </svg>
+  );
 }
 
 function trialStory(rec: TrialRecord) {
@@ -1002,30 +1061,13 @@ function trialStory(rec: TrialRecord) {
 
 function TrialReadout({ rec }: { rec: TrialRecord }) {
   const traces = tracesFor(rec);
+  const times = rec.samples.map((p) => p.t);
   return (
-    <div className="mt-3">
-      <svg viewBox="0 0 120 36" className="h-24 w-full border border-white/10 bg-bg">
-        <line x1="8" y1="28" x2="112" y2="28" stroke="#3a4650" strokeWidth="0.4" />
-        {traces.map((t) => (
-          <polyline key={t.name} fill="none" stroke={t.color} strokeWidth="1.15" points={tracePoints(t.values)} />
-        ))}
-      </svg>
-      <p className="mt-1 text-[10px] text-muted">Time runs left to right. The gray line is zero. Each trace is scaled to its own peak, so a degree line is not flattened by a watt line.</p>
-      <ul className="mt-1 space-y-0.5">
-        {traces.map((t) => {
-          const peak = Math.max(...t.values.map((v) => Math.abs(v)), 0);
-          return (
-            <li key={t.name} className="flex items-center gap-2 font-mono text-[10px] text-muted">
-              <span className="inline-block h-1.5 w-4" style={{ background: t.color }} />
-              <span className="text-fg">{t.name}</span>
-              <span>
-                peak {peak.toFixed(2)}
-                {t.unit ? ` ${t.unit}` : ""}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+    <div className="mt-3 space-y-2">
+      {traces.map((t) => (
+        <EngPlot key={t.name} name={t.name} color={t.color} unit={t.unit} values={t.values} times={times} />
+      ))}
+      <p className="text-[10px] leading-snug text-muted">Each plot uses the measured numbers, not a stretch to the tallest line. The left side is the value. The bottom is time from the start of the run. A gray line, when it appears, is zero.</p>
       <p className="mt-2 text-[11px] leading-snug text-fg">{trialStory(rec)}</p>
       <p className="mt-1 text-[11px] leading-snug text-muted">{rec.setup}</p>
       <p className="mt-1 font-mono text-[10px] text-fg">
@@ -1136,7 +1178,7 @@ function TestBench({
   const cell = (n: number, unit: string, d = 1) => `${n.toFixed(d)}${unit}`;
   const delta = (p: number, q: number, unit: string, d = 1) => `${(p - q >= 0 ? "+" : "")}${(p - q).toFixed(d)}${unit}`;
   return (
-    <div className="absolute inset-x-3 bottom-3 z-30 max-h-[78%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-10rem)] lg:w-[440px]">
+    <div className="absolute inset-x-3 bottom-3 z-30 max-h-[78%] overflow-y-auto border border-line bg-surface p-4 lg:top-36 lg:right-3 lg:bottom-auto lg:left-auto lg:max-h-[calc(100%-10rem)] lg:w-[520px]">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="font-mono text-[11px] tracking-[0.16em] text-muted">MODEL TESTS</h2>
         <button type="button" className="font-mono text-xs text-fg" onClick={onClose}>
