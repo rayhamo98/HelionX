@@ -857,28 +857,42 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     bodies[name] = g;
     scene.add(g);
   }
-  void attachM2020(bodies);
-  const lrvWings = buildLrvVisual(bodies);
-
   const roverLampMounts: Record<"front" | "side" | "rear", [number, number, number, number, number, number][]> = {
     front: [
-      [1.06, 0.4, 1.5, 1, 0.04, -0.16],
-      [1.06, -0.4, 1.5, 1, -0.04, -0.16],
+      [1.36, 0.4, 1.02, 1, 0, 0],
+      [1.06, -0.4, 1.04, 1, 0, 0],
     ],
     side: [
-      [0.18, 0.7, 1.4, 0.05, 1, -0.1],
-      [0.18, -0.82, 1.4, 0.05, -1, -0.1],
+      [0.55, 0.8, 1.06, 0, 1, 0],
+      [0.55, -0.8, 1.06, 0, -1, 0],
     ],
     rear: [
-      [-1.46, 0.36, 1.42, -1, 0.04, -0.12],
-      [-1.46, -0.36, 1.42, -1, -0.04, -0.12],
+      [-1.52, 0.2, 1.18, -1, 0, 0],
+      [-1.52, -0.2, 1.18, -1, 0, 0],
     ],
   };
-  const roverLamps = {
-    front: mountLamps(bodies.rover, roverLampMounts.front, 0xfff1d0, true),
-    side: mountLamps(bodies.rover, roverLampMounts.side, 0xfff1d0, true),
-    rear: mountLamps(bodies.rover, roverLampMounts.rear, 0xff5a4a, true),
+  const lampWire = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.5, metalness: 0.4 });
+  const mountPack = (points: [number, number, number, number, number, number][], color: number) => {
+    const alongX = points.map(([x, y, z]) => [x, y, z, 1, 0, 0] as [number, number, number, number, number, number]);
+    const pack = mountLamps(bodies.rover, alongX, color, true);
+    pack.groups.forEach((g, i) => {
+      const aim = new THREE.Vector3(points[i][3], points[i][4], points[i][5]).normalize();
+      g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), aim);
+      const lead = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.14, 5), lampWire);
+      lead.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(-1, 0, 0));
+      lead.position.set(-0.13, 0, 0);
+      g.add(lead);
+    });
+    return pack;
   };
+  const roverLamps = {
+    front: mountPack(roverLampMounts.front, 0xfff1d0),
+    side: mountPack(roverLampMounts.side, 0xfff1d0),
+    rear: mountPack(roverLampMounts.rear, 0xff5a4a),
+  };
+  const lampGroups = [...roverLamps.front.groups, ...roverLamps.side.groups, ...roverLamps.rear.groups];
+  void attachM2020(bodies).then(() => seatRoverLamps(bodies.rover, lampGroups));
+  const lrvWings = buildLrvVisual(bodies);
   const strobeMat = new THREE.MeshStandardMaterial({ color: 0x2a1212, emissive: 0xff1e1e, emissiveIntensity: 0.15, roughness: 0.3 });
   const strobeHouse = new THREE.MeshStandardMaterial({ color: 0xb7b3aa, roughness: 0.4, metalness: 0.6 });
   const strobe = new THREE.Group();
@@ -900,28 +914,6 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
   strobe.add(strobeFoot, strobeMast, strobeLamp, strobeSpot, strobeTarget, strobeLead);
   strobeSpot.target = strobeTarget;
   bodies.rover.add(strobe);
-  const lampWire = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.5, metalness: 0.4 });
-  const lampCable = (x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) => {
-    const a = new THREE.Vector3(x1, y1, z1);
-    const b = new THREE.Vector3(x2, y2, z2);
-    const delta = b.clone().sub(a);
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, Math.max(0.04, delta.length()), 5), lampWire);
-    mesh.position.copy(a).add(b).multiplyScalar(0.5);
-    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
-    return mesh;
-  };
-  for (const group of [roverLampMounts.front, roverLampMounts.side, roverLampMounts.rear]) {
-    for (const [x, y, z, ax, ay, az] of group) {
-      const aim = new THREE.Vector3(ax, ay, az).normalize();
-      const back = aim.clone().multiplyScalar(-0.16);
-      const ix = Math.max(-0.55, Math.min(0.55, x * 0.28));
-      const iy = y * 0.12;
-      bodies.rover.add(
-        lampCable(x, y, z, x + back.x, y + back.y, z + back.z),
-        lampCable(x + back.x, y + back.y, z + back.z, ix, iy, 1.22),
-      );
-    }
-  }
   addGroundScan(bodies.rover, 0.15, 0, 0.68);
   let strobeClock = 0;
 
@@ -1350,6 +1342,35 @@ function addGroundScan(parent: THREE.Object3D, x: number, y: number, z: number) 
   parent.add(pivot);
 }
 
+function seatRoverLamps(rover: THREE.Object3D, groups: THREE.Group[]) {
+  const skin = rover.getObjectByName("chassis-skin");
+  if (!skin) return;
+  rover.updateWorldMatrix(true, true);
+  const rays: [THREE.Vector3, THREE.Vector3][] = [
+    [new THREE.Vector3(2.6, 0.4, 1.02), new THREE.Vector3(-1, 0, 0)],
+    [new THREE.Vector3(2.6, -0.4, 1.04), new THREE.Vector3(-1, 0, 0)],
+    [new THREE.Vector3(0.55, 1.8, 1.06), new THREE.Vector3(0, -1, 0)],
+    [new THREE.Vector3(0.55, -1.8, 1.06), new THREE.Vector3(0, 1, 0)],
+    [new THREE.Vector3(-2.6, 0.2, 1.18), new THREE.Vector3(1, 0, 0)],
+    [new THREE.Vector3(-2.6, -0.2, 1.18), new THREE.Vector3(1, 0, 0)],
+  ];
+  const raycaster = new THREE.Raycaster();
+  groups.forEach((g, i) => {
+    const [from, dir] = rays[i];
+    const origin = rover.localToWorld(from.clone());
+    const end = rover.localToWorld(from.clone().add(dir));
+    raycaster.set(origin, end.sub(origin).normalize());
+    const hit = raycaster.intersectObject(skin, true)[0];
+    if (!hit) return;
+    const worldN = hit.normal?.clone() ?? hit.face?.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (!worldN) return;
+    if (worldN.dot(raycaster.ray.direction) > 0) worldN.negate();
+    const nLocal = worldN.transformDirection(rover.matrixWorld.clone().invert()).normalize();
+    g.position.copy(rover.worldToLocal(hit.point.clone())).addScaledVector(nLocal, 0.03);
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), nLocal);
+  });
+}
+
 function mountLamps(
   parent: THREE.Object3D,
   points: [number, number, number, number, number, number][],
@@ -1361,6 +1382,7 @@ function mountLamps(
   const lenses: THREE.MeshStandardMaterial[] = [];
   const cones: THREE.MeshBasicMaterial[] = [];
   const fills: THREE.PointLight[] = [];
+  const groups: THREE.Group[] = [];
   const addSpot = (g: THREE.Group, aim: THREE.Vector3, wide: boolean) => {
     const spot = new THREE.SpotLight(color, 0, 42, wide ? 0.62 : 0.42, 0.4, 1.15);
     const target = new THREE.Object3D();
@@ -1391,9 +1413,9 @@ function mountLamps(
     const plate = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.012), houseMat);
     plate.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), aim.clone().multiplyScalar(-1));
     plate.position.copy(aim).multiplyScalar(-0.08);
-    const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 6), houseMat);
+    const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 6), houseMat);
     peg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim.clone().multiplyScalar(-1));
-    peg.position.copy(aim).multiplyScalar(-0.18);
+    peg.position.copy(aim).multiplyScalar(-0.12);
     const can = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.05, 10), houseMat);
     can.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aim);
     const lensMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.02, roughness: 0.22 });
@@ -1403,9 +1425,10 @@ function mountLamps(
     g.add(stem, plate, peg, can, lens);
     lenses.push(lensMat);
     if (withBeam) addSpot(g, aim, points.length > 1 && i > 0);
+    groups.push(g);
     parent.add(g);
   });
-  return { spots, lenses, cones, fills };
+  return { spots, lenses, cones, fills, groups };
 }
 
 function meshFloor() {

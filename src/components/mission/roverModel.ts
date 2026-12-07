@@ -101,6 +101,7 @@ export function attachM2020(groups: Record<string, THREE.Object3D>) {
             }
           });
           const p = pivot(ox, oy, oz);
+          if (file === "CHASSIS.gltf") p.name = "chassis-skin";
           p.add(gltf.scene);
           parent.add(p);
         })
