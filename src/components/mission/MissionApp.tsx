@@ -1107,8 +1107,20 @@ function TestBench({
   const [mu, setMu] = useState<0.95 | 0.5>(0.95);
   const [speed, setSpeed] = useState(0.4);
   const [seconds, setSeconds] = useState(15);
-  const speeds = [0.04, 0.15, 0.4, 0.8];
-  const times = [5, 10, 15, 30, 45, 60];
+  const speeds = [
+    { v: 0.04, name: "Flight" },
+    { v: 0.15, name: "Slow" },
+    { v: 0.4, name: "Cruise" },
+    { v: 0.8, name: "Fast" },
+  ];
+  const times = [
+    { n: 5, name: "5 sec" },
+    { n: 10, name: "10 sec" },
+    { n: 15, name: "15 sec" },
+    { n: 30, name: "30 sec" },
+    { n: 45, name: "45 sec" },
+    { n: 60, name: "1 min" },
+  ];
   const left = trials.find((t) => t.id === a);
   const right = trials.find((t) => t.id === b);
   const open = trials.find((t) => t.id === openId) ?? trials[0];
@@ -1132,10 +1144,11 @@ function TestBench({
         </button>
       </div>
       <p className="text-[12px] leading-snug text-muted">
-        Pick a direction, a speed, and how long the run should last. 0.04 m/s is the real Perseverance traverse rate. The timer starts after the 3 second hold.
+        Pick a direction, a speed, and a time. The run starts after a 3 second hold. Flight is the real Perseverance traverse rate.
       </p>
       <p className="mt-2 text-[12px] leading-snug text-fg">{frictionNote(trials)}</p>
-      <div className="mt-3 flex gap-1.5">
+      <p className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">DIRECTION</p>
+      <div className="mt-1.5 flex gap-1.5">
         <button type="button" onClick={() => setDir(1)} className={`h-8 flex-1 border font-mono text-[11px] ${dir > 0 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
           Forward
         </button>
@@ -1143,28 +1156,35 @@ function TestBench({
           Reverse
         </button>
       </div>
+      <p className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">SPEED</p>
       <div className="mt-1.5 flex gap-1.5">
-        {speeds.map((v) => (
-          <button key={v} type="button" onClick={() => setSpeed(v)} className={`h-8 flex-1 border font-mono text-[11px] ${speed === v ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
-            {v.toFixed(2)}
+        {speeds.map((s) => (
+          <button key={s.v} type="button" onClick={() => setSpeed(s.v)} className={`h-11 flex-1 border font-mono text-[11px] leading-tight ${speed === s.v ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+            <span className="block">{s.name}</span>
+            <span className="block text-[9px] opacity-80">{s.v.toFixed(2)} m/s</span>
           </button>
         ))}
       </div>
+      <p className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">TIME</p>
       <div className="mt-1.5 flex gap-1.5">
-        {times.map((n) => (
-          <button key={n} type="button" onClick={() => setSeconds(n)} className={`h-8 flex-1 border font-mono text-[11px] ${seconds === n ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
-            {n}s
+        {times.map((t) => (
+          <button key={t.n} type="button" onClick={() => setSeconds(t.n)} className={`h-8 flex-1 border font-mono text-[10px] ${seconds === t.n ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
+            {t.name}
           </button>
         ))}
       </div>
+      <p className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">GROUND</p>
       <div className="mt-1.5 flex gap-1.5">
         <button type="button" onClick={() => setMu(0.95)} className={`h-8 flex-1 border font-mono text-[11px] ${mu === 0.95 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
-          μ 0.95
+          Firm · μ 0.95
         </button>
         <button type="button" onClick={() => setMu(0.5)} className={`h-8 flex-1 border font-mono text-[11px] ${mu === 0.5 ? "border-fg bg-fg text-bg" : "border-line text-fg"}`}>
-          μ 0.50
+          Loose · μ 0.50
         </button>
       </div>
+      <p className="mt-2 font-mono text-[11px] text-fg">
+        {dir > 0 ? "Forward" : "Reverse"} · {speeds.find((s) => s.v === speed)?.name} {speed.toFixed(2)} m/s · {seconds === 60 ? "1 min" : `${seconds} sec`} · {mu === 0.95 ? "firm ground" : "loose ground"}
+      </p>
       <div className="mt-2 grid grid-cols-2 gap-1.5">
         {kinds.map((k) => (
           <button key={k.id} type="button" disabled={hud.trial.on} onClick={() => onStart(k.id, dir, mu, speed, seconds)} className="border border-line bg-bg px-2 py-1.5 text-left disabled:opacity-40">
