@@ -966,9 +966,10 @@ function tracesFor(rec: TrialRecord) {
   ];
 }
 
-function tickText(v: number) {
+function tickText(v: number, span = Math.abs(v)) {
   const a = Math.abs(v);
-  if (a < 0.005) return "0";
+  if (a < 1e-6) return "0";
+  if (span < 0.02 || a < 0.02) return v.toFixed(3);
   if (a >= 100) return v.toFixed(0);
   if (a >= 10) return v.toFixed(1);
   return v.toFixed(2);
@@ -1017,7 +1018,7 @@ function EngPlot({ name, color, unit, values, times }: { name: string; color: st
         <g key={v}>
           <line x1={left} y1={yOf(v)} x2={right} y2={yOf(v)} stroke="#2a343c" strokeWidth="0.6" />
           <text x={left - 4} y={yOf(v) + 2.5} fill="#8ea0ab" fontSize="7" fontFamily="ui-monospace, monospace" textAnchor="end">
-            {tickText(v)}
+            {tickText(v, hi - lo)}
           </text>
         </g>
       ))}
