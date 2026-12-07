@@ -937,6 +937,7 @@ export class MissionSim {
   private scriptNote = "";
   private cmdMark: { x: number; y: number; yaw: number; wait: number; stuck: number } | null = null;
   private replanAt = 0;
+  private lrvSeen = { x: 0, y: 0 };
   private yielding = false;
   private recover: { phase: "" | "back" | "turn"; until: number; side: number; yaw0: number; tries: number } = {
     phase: "",
@@ -992,11 +993,36 @@ export class MissionSim {
     return { x: px, y: py };
   }
 
-  private avoidBlocks() {
-    const blocks = HAZARDS.map((h) => ({ x: h.x, y: h.y, r: h.r + 3.15 }));
+  private otherRover() {
     const lid = this.bodyId.lrv;
-    if (lid) blocks.push({ x: this.data.xpos[lid * 3], y: this.data.xpos[lid * 3 + 1], r: 1.15 + 3.15 });
+    if (!lid) return null;
+    return { x: this.data.xpos[lid * 3], y: this.data.xpos[lid * 3 + 1] };
+  }
+
+  private avoidBlocks() {
+    const blocks = HAZARDS.map((h) => ({ x: h.x, y: h.y, r: h.r + 5 }));
+    const other = this.otherRover();
+    if (other) blocks.push({ x: other.x, y: other.y, r: 7.2 });
     return blocks;
+  }
+
+  /** Try the goal, then eight approaches, and keep the shortest path that still ends on the pole. */
+  private planClear(from: Xy, goal: Xy) {
+    const blocks = this.avoidBlocks();
+    const direct = planRoute(from, goal, blocks);
+    if (!("error" in direct)) return direct;
+    let best: { path: Xy[]; explored: number } | null = null;
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const via = { x: goal.x + Math.cos(ang) * 9, y: goal.y + Math.sin(ang) * 9 };
+      const leg = planRoute(from, via, blocks);
+      if ("error" in leg) continue;
+      const last = planRoute(via, goal, blocks);
+      if ("error" in last) continue;
+      const path = [...leg.path, ...last.path.slice(1)];
+      if (!best || path.length < best.path.length) best = { path, explored: leg.explored + last.explored };
+    }
+    return best ?? direct;
   }
 
   private pathUnsafe(px: number, py: number) {
@@ -1015,7 +1041,7 @@ export class MissionSim {
       const x = px + Math.cos(ang) * 4;
       const y = py + Math.sin(ang) * 4;
       let clear = 80;
-      for (const h of HAZARDS) clear = Math.min(clear, Math.hypot(h.x - x, h.y - y) - h.r);
+      for (const h of this.avoidBlocks()) clear = Math.min(clear, Math.hypot(h.x - x, h.y - y) - h.r);
       if (clear > bestClear) {
         bestClear = clear;
         best = sign;
@@ -1284,16 +1310,19 @@ export class MissionSim {
       }
       let goal = this.safePoint(cmd.x, cmd.y);
       const nowPlan = this.data.time;
+      const other = who === "rover" ? this.otherRover() : null;
+      const otherMoved = other !== null && Math.hypot(other.x - this.lrvSeen.x, other.y - this.lrvSeen.y) > 0.45;
       const due =
         smart &&
         this.recover.phase === "" &&
         nowPlan >= this.replanAt &&
-        (this.planned.length < 2 || this.pathUnsafe(px, py));
+        (otherMoved || this.planned.length < 2 || this.pathUnsafe(px, py));
       if ((cmd.op === "route" || smart) && (this.planFor !== this.scriptI || due)) {
-        const blocks = smart ? this.avoidBlocks() : HAZARDS.map((h) => ({ x: h.x, y: h.y, r: h.r + 2.2 }));
-        const found = planRoute({ x: px, y: py }, goal, blocks);
+        const found = smart ? this.planClear({ x: px, y: py }, goal) : planRoute({ x: px, y: py }, goal, HAZARDS.map((h) => ({ x: h.x, y: h.y, r: h.r + 2.2 })));
         this.planFor = this.scriptI;
-        this.replanAt = nowPlan + 1.6;
+        this.replanAt = nowPlan + (otherMoved ? 0.4 : 1.2);
+        if (other) this.lrvSeen = { x: other.x, y: other.y };
+        if (otherMoved) this.recover.tries = 0;
         if ("error" in found) {
           this.planned = [];
           if (!smart) {
