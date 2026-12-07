@@ -800,7 +800,7 @@ export function MissionApp() {
             </p>
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[11px] text-muted">
               <dt>Drive</dt>
-              <dd className="text-fg">W S · A D</dd>
+              <dd className="text-fg">W S · A D, or Python / C++</dd>
               <dt>Vehicle</dt>
               <dd className="text-fg">L · Perseverance or lunar</dd>
               <dt>Camera</dt>
