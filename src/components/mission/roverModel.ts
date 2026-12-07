@@ -116,10 +116,10 @@ export function attachM2020(groups: Record<string, THREE.Object3D>) {
     ["HGA_AZ.gltf", false],
     ["HGA_EL.gltf", false],
     ["Arm_LINK_1.gltf", true],
-    ["Arm_LINK_2.gltf", false],
-    ["Arm_LINK_3.gltf", false],
-    ["Arm_LINK_4.gltf", false],
-    ["Arm_LINK_5.gltf", false],
+    ["Arm_LINK_2.gltf", true],
+    ["Arm_LINK_3.gltf", true],
+    ["Arm_LINK_4.gltf", true],
+    ["Arm_LINK_5.gltf", true],
     ["Turret.gltf", true],
   ];
   for (const [file, shadow] of cad) add(file, rover, 0.09002, 0, -1.13338, shadow);
