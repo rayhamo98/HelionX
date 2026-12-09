@@ -885,6 +885,12 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     side: mountPack(roverLampMounts.side, 0xfff1d0),
   };
   const lampGroups = [...roverLamps.front.groups, ...roverLamps.side.groups];
+  for (const spot of roverLamps.front.spots) {
+    spot.angle = 0.7;
+    spot.penumbra = 0.6;
+    spot.distance = 26;
+    spot.decay = 1;
+  }
   void attachM2020(bodies).then(() => seatRoverLamps(bodies.rover, lampGroups));
   const lrvWings = buildLrvVisual(bodies);
   addGroundScan(bodies.rover, 0.15, 0, 0.68);
@@ -1027,14 +1033,15 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     const applyLamps = (
       pack: { spots: THREE.SpotLight[]; lenses: THREE.MeshStandardMaterial[]; cones: THREE.MeshBasicMaterial[]; fills: THREE.PointLight[] },
       on: boolean,
+      nightBeam = 220,
     ) => {
-      const beam = on ? (night > 0.35 ? 220 : 8) : 0;
+      const beam = on ? (night > 0.35 ? nightBeam : 8) : 0;
       for (const spot of pack.spots) spot.intensity = beam;
       for (const lens of pack.lenses) lens.emissiveIntensity = on ? 3.2 : 0.02;
       for (const cone of pack.cones) cone.opacity = on ? (night > 0.35 ? 0.55 : 0.1) : 0;
       for (const point of pack.fills) point.intensity = on ? (night > 0.35 ? 14 : 1.5) : 0;
     };
-    applyLamps(roverLamps.front, sim.input.roverLamps.front);
+    applyLamps(roverLamps.front, sim.input.roverLamps.front, 1800);
     applyLamps(roverLamps.side, sim.input.roverLamps.side);
     applyLamps(lrvWings.lamps.front, sim.input.lrvLamps.front);
     applyLamps(lrvWings.lamps.side, sim.input.lrvLamps.side);
@@ -1334,7 +1341,8 @@ function seatRoverLamps(rover: THREE.Object3D, groups: THREE.Group[]) {
     const local = rover.worldToLocal(hit.point.clone());
     const nLocal = worldN.transformDirection(rover.matrixWorld.clone().invert()).normalize();
     g.position.copy(local).addScaledVector(nLocal, 0.03);
-    g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), nLocal);
+    const aim = i === 0 ? new THREE.Vector3(1, 0, -0.62).normalize() : nLocal;
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), aim);
   });
 }
 
